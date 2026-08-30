@@ -894,7 +894,11 @@ async def save_lrc(
                 raise
             record = None
         if record:
-            safe_name = record["filename"].replace("_modified.lrc", ".lrc")
+            record_name = record["filename"]
+            if record_name.lower().endswith("_modified.lrc"):
+                safe_name = f"{record_name[:-len('_modified.lrc')]}_saved.lrc"
+            else:
+                safe_name = record_name
             updated = cloud_store.update_lrc(
                 who, record["id"], {"filename": safe_name,
                                     "lrc_content": lrc_content, "status": "original"},
@@ -914,13 +918,13 @@ async def save_lrc(
     safe_name = Path(filename).name  # strip any directory component
     
     # If the user is saving a file that has "_modified" in the name,
-    # save it without "_modified" and remove the old one.
+    # save it with a "_saved" suffix and remove the old one.
     is_modified_file = False
     original_file_path = MUSIC_DIR / safe_name
 
-    if safe_name.endswith("_modified.lrc"):
+    if safe_name.lower().endswith("_modified.lrc"):
         is_modified_file = True
-        safe_name = safe_name.replace("_modified.lrc", ".lrc")
+        safe_name = f"{safe_name[:-len('_modified.lrc')]}_saved.lrc"
         
     save_path = MUSIC_DIR / safe_name
 
