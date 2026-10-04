@@ -28,7 +28,6 @@ import cloud_store
 
 # mutagen – ID3 tag read/write
 try:
-    from mutagen.mp3 import MP3
     from mutagen.id3 import (
         ID3, ID3NoHeaderError,
         TIT2, TPE1, TALB, TDRC, TCON, APIC
@@ -995,10 +994,12 @@ def _write_tags(file_path: Path, title: str, artist: str, album: str,
         raise HTTPException(status_code=500, detail="mutagen not installed.")
     try:
         from mutagen.id3 import TPE2
-        audio_file = MP3(str(file_path))
-        if audio_file.tags is None:
-            audio_file.add_tags()
-        audio = audio_file.tags
+        # Tag editing only needs the ID3 header. Parsing MPEG audio frames here
+        # can reject files whose tags we can still read and update.
+        try:
+            audio = ID3(str(file_path))
+        except ID3NoHeaderError:
+            audio = ID3()
         for key in [k for k in audio.keys() if k.startswith("TXXX") or k.startswith("TSSE")]:
             del audio[key]
         audio["TIT2"] = TIT2(encoding=3, text=title)
@@ -1015,7 +1016,7 @@ def _write_tags(file_path: Path, title: str, artist: str, album: str,
                 mime = "image/png" if "image/png" in header else "image/webp" if "image/webp" in header else "image/jpeg"
                 audio.add(APIC(encoding=3, mime=mime, type=3, desc="Cover",
                                data=base64.b64decode(encoded)))
-        audio_file.save(v2_version=3)
+        audio.save(str(file_path), v2_version=3)
     except HTTPException:
         raise
     except Exception as exc:
@@ -1139,60 +1140,8 @@ async def update_tags(
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="File not found.")
 
-    try:
-        from mutagen.mp3 import MP3
-        from mutagen.id3 import ID3, TIT2, TPE1, TPE2, TALB, TDRC, TCON, APIC
-        
-        audio_file = MP3(str(file_path))
-        if audio_file.tags is None:
-            audio_file.add_tags()
-        audio = audio_file.tags
-        
-        # Clean out problematic tags imported by FFmpeg which crash Windows Explorer parsers
-        bad_keys = [k for k in audio.keys() if k.startswith("TXXX") or k.startswith("TSSE")]
-        for k in bad_keys:
-            del audio[k]
-
-        # Reverting to encoding=3 to perfectly match auto_tagger.py
-        audio["TIT2"] = TIT2(encoding=3, text=title)
-        audio["TPE1"] = TPE1(encoding=3, text=artist)
-        audio["TPE2"] = TPE2(encoding=3, text=artist)  # Mirror to Album Artist
-        audio["TALB"] = TALB(encoding=3, text=album)
-        audio["TDRC"] = TDRC(encoding=3, text=year)
-        audio["TCON"] = TCON(encoding=3, text=genre)
-
-        if cover_data is not None:
-            # Remove any existing cover art first
-            apic_keys = [k for k in audio.keys() if k.startswith("APIC")]
-            for k in apic_keys:
-                del audio[k]
-                
-            if cover_data != "":
-                # Strip data-URL prefix
-                header, _, b64 = cover_data.partition(",")
-                mime = "image/jpeg"
-                if "image/png" in header:
-                    mime = "image/png"
-                elif "image/webp" in header:
-                    mime = "image/webp"
-                    
-                import base64
-                img_bytes = base64.b64decode(b64)
-                audio.add(APIC(
-                    encoding=3,   # UTF-8, specifically to match auto_tagger.py
-                    mime=mime,
-                    type=3,       # 3 = Cover (front)
-                    desc="Cover",
-                    data=img_bytes,
-                ))
-
-        # Save as ID3v2.3 instead of ID3v2.4 for Windows Explorer compatibility
-        audio_file.save(v2_version=3)
-        print(f"Tags updated: {safe_name}")
-        return JSONResponse(content={"saved": safe_name})
-    except Exception as e:
-        import traceback; traceback.print_exc()
-        raise HTTPException(status_code=500, detail=str(e))
+    _write_tags(file_path, title, artist, album, year, genre, cover_data)
+    return JSONResponse(content={"saved": safe_name})
 
 
 @app.post("/rename_mp3")
