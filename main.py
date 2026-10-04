@@ -22,6 +22,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, UploadFile, File, HTTPException, Form, Request, Body
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse, FileResponse, StreamingResponse, Response
+from starlette.concurrency import run_in_threadpool
+from bilibili_metadata import bilibili_video_id, fetch_bilibili_metadata
 import cloud_store
 
 # mutagen – ID3 tag read/write
@@ -1263,11 +1265,18 @@ async def search_metadata(q: str):
 @app.post("/fetch_youtube_meta")
 async def fetch_youtube_meta(url: str = Form(...)):
     """
-    Use yt-dlp to extract metadata from a YouTube or Bilibili URL (no download).
+    Read Bilibili page metadata directly; use yt-dlp for other video URLs.
     Returns {title, artist, album, channel, thumbnail}.
     """
     if not url.strip():
         raise HTTPException(status_code=400, detail="URL is required.")
+    video_id = bilibili_video_id(url.strip())
+    if video_id:
+        try:
+            info = await run_in_threadpool(fetch_bilibili_metadata, video_id, include_cover=True)
+            return JSONResponse(content=info)
+        except ValueError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
     try:
         import sys
         result = subprocess.run(

@@ -1488,7 +1488,7 @@ async function fetchYoutubeMeta() {
     if (!url) return;
     ytFetchBtn.disabled = true;
     ytFetchBtn.textContent = 'Fetching...';
-    setYtStatus('Contacting yt-dlp...', '');
+    setYtStatus('Fetching video metadata...', '');
     try {
         const formData = new FormData();
         formData.append('url', url);
@@ -1502,20 +1502,29 @@ async function fetchYoutubeMeta() {
         if (data.title)  tagTitle.value  = data.title;
         if (data.artist) tagArtist.value = data.artist;
         if (data.album)  tagAlbum.value  = data.album;
-        // Try to grab thumbnail as cover
-        if (data.thumbnail) {
+        // Bilibili covers are fetched by our server to satisfy CDN referrer rules.
+        let coverWarning = data.cover_warning || '';
+        if (data.cover_data) {
+            tagCoverData = data.cover_data;
+            tagCoverRemoved = false;
+            showCover(data.cover_data);
+        } else if (data.thumbnail && !coverWarning) {
             try {
                 const imgRes  = await fetch(data.thumbnail);
+                if (!imgRes.ok) throw new Error('Cover request failed');
                 const blob    = await imgRes.blob();
+                if (!blob.type.startsWith('image/')) throw new Error('Invalid cover image');
                 const dataUrl = await blobToDataURL(blob);
                 tagCoverData    = dataUrl;
                 tagCoverRemoved = false;
                 showCover(dataUrl);
-            } catch (_) {}
+            } catch (_) {
+                coverWarning = 'Cover could not be loaded. Try Fetch again or upload a cover.';
+            }
         }
         const siteName = data.extractor || 'video';
         const channelInfo = data.channel ? ` (${data.channel})` : '';
-        setYtStatus(`\u2713 Metadata fetched from ${siteName}${channelInfo}. Review and click Save Tags.`, 'success');
+        setYtStatus(`\u2713 Metadata fetched from ${siteName}${channelInfo}. ${coverWarning ? coverWarning + ' ' : ''}Review and click Save Tags.`, coverWarning ? '' : 'success');
     } catch (e) {
         setYtStatus(`Error: ${e.message}`, 'error');
     } finally {
