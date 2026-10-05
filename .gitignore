@@ -4,3 +4,6 @@ __pycache__/
 *.py[cod]
 *$py.class
 
+# Local media recovery backups and tools
+recovery/
+

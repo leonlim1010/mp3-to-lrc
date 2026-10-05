@@ -28,6 +28,7 @@ import cloud_store
 
 # mutagen – ID3 tag read/write
 try:
+    from mutagen.mp3 import MP3, HeaderNotFoundError
     from mutagen.id3 import (
         ID3, ID3NoHeaderError,
         TIT2, TPE1, TALB, TDRC, TCON, APIC
@@ -988,14 +989,36 @@ def _get_cover_b64(file_path: Path) -> str:
     return ""
 
 
+def _validate_tag_mp3(file_path: Path) -> None:
+    """Check the audio format before accepting or changing an MP3's tags."""
+    if not MUTAGEN_AVAILABLE:
+        raise HTTPException(status_code=500, detail="mutagen not installed.")
+    try:
+        with file_path.open("rb") as stream:
+            prefix = stream.read(10)
+            if prefix.startswith(b"ID3"):
+                tag_size = 10 + sum(byte << shift for byte, shift in zip(prefix[6:10], (21, 14, 7, 0)))
+                stream.seek(tag_size)
+                prefix = stream.read(12)
+            if prefix[4:8] == b"ftyp" or prefix.startswith((b"OggS", b"RIFF", b"fLaC", b"\x1aE\xdf\xa3")):
+                raise HeaderNotFoundError("Different media format")
+        MP3(str(file_path))
+    except HeaderNotFoundError as exc:
+        raise HTTPException(status_code=400, detail=(
+            "This file does not contain valid MP3 audio. It may be another media "
+            "format renamed to .mp3, or damaged. Convert the original audio to "
+            "MP3 before editing tags. No changes were saved."
+        )) from exc
+
+
 def _write_tags(file_path: Path, title: str, artist: str, album: str,
                 year: str, genre: str, cover_data: Optional[str]) -> None:
     if not MUTAGEN_AVAILABLE:
         raise HTTPException(status_code=500, detail="mutagen not installed.")
+    _validate_tag_mp3(file_path)
     try:
         from mutagen.id3 import TPE2
-        # Tag editing only needs the ID3 header. Parsing MPEG audio frames here
-        # can reject files whose tags we can still read and update.
+        # Edit ID3 only after verifying that the underlying audio is MP3.
         try:
             audio = ID3(str(file_path))
         except ID3NoHeaderError:
@@ -1049,6 +1072,11 @@ async def upload_tag_mp3(request: Request, audio_file: UploadFile = File(...)):
     if path.stat().st_size > 25 * 1024 * 1024:
         path.unlink(missing_ok=True)
         raise HTTPException(status_code=413, detail="MP3 exceeds the 25 MB upload limit.")
+    try:
+        _validate_tag_mp3(path)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
     safe_name = Path(audio_file.filename).name
     with _token_lock:
         _tag_tokens[token] = {"path": str(path), "created_at": time.time(),
