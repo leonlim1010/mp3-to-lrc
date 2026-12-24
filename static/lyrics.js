@@ -723,6 +723,8 @@
         if (!sure) return;
         try {
             const data = await api(`/api/lyrics/${encodeURIComponent(state.current.id)}/revert`, { method: 'POST' });
+            state.target = 0;
+            state.shift = 0;
             applyFile(data, false);
             state.undo = [];
             refreshChrome();
