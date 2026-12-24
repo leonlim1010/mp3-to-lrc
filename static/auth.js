@@ -181,14 +181,18 @@
         const button = document.getElementById('account-button');
         const downloadButton = document.getElementById('download-btn');
         const deleteButton = document.getElementById('delete-btn');
-        if (downloadButton) downloadButton.hidden = !enabled;
+        // Download works everywhere; delete only exists for cloud libraries.
+        if (downloadButton) downloadButton.hidden = false;
         if (deleteButton) deleteButton.hidden = !enabled;
         if (!status || !button) return;
         if (!enabled) {
             status.textContent = error ? 'Accounts unavailable' : 'Local mode';
             button.textContent = 'Account setup';
+            // There is nothing to sign in to on the desktop version.
+            button.hidden = !error;
             return;
         }
+        button.hidden = false;
         if (!user) {
             status.textContent = error ? 'Guest unavailable' : 'Starting guest session...';
             button.textContent = error ? 'Sign in' : 'Please wait';

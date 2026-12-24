@@ -132,6 +132,11 @@ function renderUsage(data) {
 }
 
 async function loadUsage() {
+    // Quotas only exist where there are accounts; the desktop version has none.
+    if (!window.appConfig?.accounts_enabled) {
+        document.getElementById('usage-card').hidden = true;
+        return;
+    }
     if (usageRequest) return usageRequest;
     const refresh = document.getElementById('usage-refresh');
     const error = document.getElementById('usage-error');
@@ -156,7 +161,14 @@ async function loadUsage() {
 
 window.loadUsage = loadUsage;
 window.addEventListener('soniscript-auth-change', loadUsage);
-if (window.authReady) window.authReady.then(loadUsage);
+// Hide the controls that only work in the other mode (cloud vs desktop).
+function applyModeUi() {
+    const cloud = Boolean(window.appConfig?.cloud);
+    document.querySelectorAll('.tag-upload-button, .tag-upload-hint, #tags-download-btn')
+        .forEach(element => { element.hidden = !cloud; });
+    document.querySelectorAll('.tester-mp3-library').forEach(element => { element.hidden = cloud; });
+}
+if (window.authReady) window.authReady.then(() => { applyModeUi(); loadUsage(); });
 
 function clearQueue() {
     queuedFiles = [];
@@ -597,30 +609,49 @@ let testerCustomLrcFile = null;
 let globalOffset = 0.0;
 let tapMode = false;
 let tapTargetIdx = -1;
+// Cloud record written by the last save, so saving again updates it instead
+// of adding another copy to the library.
+let testerSavedRecordId = null;
 
 // ---------------------------------------------------------------------------
 // Load list of _modified LRC files into the select dropdown
 // ---------------------------------------------------------------------------
 async function loadTesterLrcList() {
     try {
-        const res = await fetch('/list_modified_lrc');
-        const data = await res.json();
-        const files = data.records || data.files || [];
+        const [modifiedRes, originalRes] = await Promise.all([
+            fetch('/list_modified_lrc'), fetch('/list_lrc')
+        ]);
+        const listOf = async res => {
+            if (!res.ok) return [];
+            const data = await res.json();
+            return data.records || data.files || [];
+        };
+        const groups = [
+            ['Corrected lyrics', 'modified', await listOf(modifiedRes)],
+            ['Other LRC files', 'original', await listOf(originalRes)]
+        ];
 
-        // Clear existing options (keep placeholder)
-        testerLrcSelect.innerHTML = '<option value="">...select a file </option>';
-        files.forEach(file => {
-            const name = typeof file === 'string' ? file : file.filename;
-            const opt = document.createElement('option');
-            opt.value = typeof file === 'string' ? file : file.id;
-            opt.textContent = name;
-            testerLrcSelect.appendChild(opt);
+        testerLrcSelect.innerHTML = '<option value="">\u2014 select a file \u2014</option>';
+        let total = 0;
+        groups.forEach(([label, kind, files]) => {
+            if (!files.length) return;
+            const group = document.createElement('optgroup');
+            group.label = label;
+            files.forEach(file => {
+                const opt = document.createElement('option');
+                opt.value = typeof file === 'string' ? file : file.id;
+                opt.textContent = typeof file === 'string' ? file : file.filename;
+                opt.dataset.kind = kind;
+                group.appendChild(opt);
+                total++;
+            });
+            testerLrcSelect.appendChild(group);
         });
 
-        if (!files.length) {
+        if (!total) {
             const opt = document.createElement('option');
             opt.disabled = true;
-            opt.textContent = 'No _modified files found';
+            opt.textContent = 'No LRC files found';
             testerLrcSelect.appendChild(opt);
         }
     } catch (e) {
@@ -680,18 +711,22 @@ function onMp3Picked(input) {
 // ---------------------------------------------------------------------------
 // LRC parser: "  [mm:ss.xx] text" ...[{timestamp_str, seconds, text}]
 // ---------------------------------------------------------------------------
+// "[mm:ss]", "[mm:ss.xx]" or "[mm:ss.xxx]" -> seconds
+function lrcTimestampToSeconds(timestamp) {
+    const m = String(timestamp).match(/\[(\d+):(\d+)(?:[.:](\d+))?\]/);
+    if (!m) return 0;
+    return parseInt(m[1], 10) * 60 + parseInt(m[2], 10) + (m[3] ? parseFloat(`0.${m[3]}`) : 0);
+}
+
 function parseLrcText(content) {
     const result = [];
-    const re = /(\[\d+:\d+\.\d+\])(.*)/;
+    const re = /(\[\d+:\d+(?:[.:]\d+)?\])(.*)/;
     content.split('\n').forEach(line => {
         const m = line.match(re);
         if (!m) return;
         const tsStr = m[1];  // e.g. "[01:23.45]"
         const text = m[2].trim();
-        // Parse seconds
-        const inner = tsStr.slice(1, -1); // "01:23.45"
-        const [minPart, secPart] = inner.split(':');
-        const seconds = parseInt(minPart, 10) * 60 + parseFloat(secPart);
+        const seconds = lrcTimestampToSeconds(tsStr);
         result.push({ timestamp_str: tsStr, seconds, originalSeconds: seconds, text });
     });
     return result;
@@ -769,10 +804,15 @@ async function loadTesterFiles() {
             lines = parseLrcText(text);
         } else {
             // Fetch parsed lines from backend
-            const lrcRes = await fetch(`/get_modified_lrc/${encodeURIComponent(testerLrcSelect.value)}`);
+            const kind = testerLrcSelect.selectedOptions[0]?.dataset.kind;
+            const endpoint = kind === 'original' ? 'get_lrc' : 'get_modified_lrc';
+            const lrcRes = await fetch(`/${endpoint}/${encodeURIComponent(testerLrcSelect.value)}`);
             if (!lrcRes.ok) throw new Error('Failed to load LRC from server.');
             const lrcData = await lrcRes.json();
-            lines = lrcData.lines.map(l => ({ ...l, originalSeconds: l.seconds }));
+            lines = lrcData.lines.map(l => {
+                const seconds = l.seconds ?? lrcTimestampToSeconds(l.timestamp_str);
+                return { ...l, seconds, originalSeconds: seconds };
+            });
         }
 
         if (!lines || !lines.length) {
@@ -780,13 +820,16 @@ async function loadTesterFiles() {
         }
 
         testerLines = lines;
+        testerSavedRecordId = null;
         globalOffset = 0.0;
         updateGlobalOffsetDisplay();
         if (tapMode) setTapTarget(0);
 
         // 3 ...Build display
         const mp3Name = testerMp3File ? testerMp3File.name : testerMp3Select.value;
-        const lrcName = useCustomLrc ? testerCustomLrcFile.name : testerLrcSelect.value;
+        const lrcName = useCustomLrc
+            ? testerCustomLrcFile.name
+            : (testerLrcSelect.selectedOptions[0]?.textContent || testerLrcSelect.value);
 
         testerSongTitle.textContent = mp3Name.replace(/\.mp3$/i, '');
         testerSongLrc.textContent = lrcName;
@@ -874,10 +917,12 @@ function setTesterStatus(msg, type) {
 // ---------------------------------------------------------------------------
 function secondsToLrcTimestamp(sec) {
     if (sec < 0) sec = 0;
-    const minutes = Math.floor(sec / 60);
-    const secs = sec % 60;
-    const centiseconds = Math.floor((secs % 1) * 100);
-    return `[${String(minutes).padStart(2, '0')}:${String(Math.floor(secs)).padStart(2, '0')}.${String(centiseconds).padStart(2, '0')}]`;
+    // Round once, in whole centiseconds, so 1.9 s never prints as 01.89.
+    const totalCs = Math.round(sec * 100);
+    const minutes = Math.floor(totalCs / 6000);
+    const rest = totalCs % 6000;
+    const pad = value => String(value).padStart(2, '0');
+    return `[${pad(minutes)}:${pad(Math.floor(rest / 100))}.${pad(rest % 100)}]`;
 }
 
 function updateGlobalOffsetDisplay() {
@@ -986,6 +1031,9 @@ async function saveTesterLrc() {
     if (testerCustomLrcFile) {
         filenameToSave = testerCustomLrcFile.name;
     }
+    if (testerSavedRecordId) {
+        filenameToSave = testerSavedRecordId;
+    }
     
     if (!filenameToSave) {
         setTesterStatus('No filename available to save.', 'error');
@@ -1007,6 +1055,7 @@ async function saveTesterLrc() {
         }
         
         const data = await res.json();
+        if (data.id) testerSavedRecordId = data.id;
         setTesterStatus(`✓ Saved ${data.saved_as} successfully.`, 'success');
     } catch (e) {
         setTesterStatus(`Error saving: ${e.message}`, 'error');

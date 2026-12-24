@@ -200,6 +200,20 @@ create index if not exists transcription_usage_request_created_idx
 
 drop policy if exists "usage hidden from clients" on public.transcription_usage;
 
--- Guest cleanup: run periodically with Supabase Cron if desired.
--- delete from public.lrc_files f using auth.users u
--- where f.user_id = u.id and u.is_anonymous and f.created_at < now() - interval '7 days';
+-- Daily cleanup at 03:15 UTC. Removes guest files past the 7-day retention
+-- (already hidden from their owners by the policies above) and usage rows
+-- older than 30 days, which no limit looks at any more.
+create extension if not exists pg_cron;
+
+create or replace function private.cleanup_expired_data()
+returns void language sql security definer set search_path = pg_catalog, public as $$
+    delete from public.lrc_files f using auth.users u
+      where f.user_id = u.id and u.is_anonymous
+        and f.created_at < now() - interval '7 days';
+    delete from public.transcription_usage
+      where created_at < now() - interval '30 days';
+$$;
+revoke all on function private.cleanup_expired_data() from public, anon, authenticated;
+
+select cron.schedule('soniscript-cleanup', '15 3 * * *',
+                     'select private.cleanup_expired_data()');

@@ -1841,3 +1841,8 @@ body {
     .meta-info { min-width: calc(100% - 70px); }
     .meta-apply-btn { width: 100%; }
 }
+
+/* The hidden attribute must win over component display rules such as .btn. */
+[hidden] {
+    display: none !important;
+}

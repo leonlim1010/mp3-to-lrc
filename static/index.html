@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SoniScript — MP3 to LRC</title>
     <meta name="description" content="Transcribe MP3 files to LRC and correct lyrics with precise timestamps.">
-    <link rel="stylesheet" href="/static/style.css?v=20260814-2">
+    <link rel="stylesheet" href="/static/style.css?v=20261225-2">
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600&display=swap" rel="stylesheet">
 </head>
 
@@ -235,7 +235,7 @@
 
                     <!-- LRC picker -->
                     <div class="tester-field">
-                        <label class="tester-label">LRC File <span class="col-badge">_modified</span></label>
+                        <label class="tester-label">LRC File</label>
                         <div class="tester-select-row">
                             <select id="tester-lrc-select" class="tester-select">
                                 <option value="">— select a file —</option>
@@ -243,11 +243,11 @@
                             <button class="btn btn-ghost icon-btn" title="Refresh list"
                                 onclick="loadTesterLrcList()">↻</button>
                         </div>
-                        <p class="tester-hint">Your private modified LRC files</p>
+                        <p class="tester-hint">Corrected lyrics are listed first, then your other LRC files</p>
                     </div>
 
                     <!-- MP3 pick -->
-                    <div class="tester-field">
+                    <div class="tester-field tester-mp3-library">
                         <label class="tester-label">MP3 File</label>
                         <div class="tester-select-row">
                             <select id="tester-mp3-select" class="tester-select">
@@ -256,7 +256,7 @@
                             <button class="btn btn-ghost icon-btn" title="Refresh list"
                                 onclick="loadTesterMp3List()">↻</button>
                         </div>
-                        <p class="tester-hint">Local desktop files only; cloud users can upload below</p>
+                        <p class="tester-hint">MP3 files in your Music folder</p>
                     </div>
 
                     <!-- Divider -->
@@ -581,8 +581,8 @@
     </dialog>
 
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.112.2"></script>
-    <script src="/static/auth.js?v=20261225-1"></script>
-    <script src="/static/script.js?v=20260810-4"></script>
+    <script src="/static/auth.js?v=20261225-2"></script>
+    <script src="/static/script.js?v=20261225-2"></script>
 </body>
 
 </html>

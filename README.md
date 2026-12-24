@@ -97,5 +97,5 @@ ownership.
 - All uploads: MP3 only and 25 MB maximum.
 - MP3 data is temporary. Only LRC text and metadata are persisted.
 
-Guest cleanup can be scheduled using Supabase Cron after reviewing the cleanup
-query at the bottom of `supabase_schema.sql`.
+`supabase_schema.sql` schedules a daily cleanup (03:15 UTC) that deletes guest
+files older than 7 days and usage records older than 30 days.

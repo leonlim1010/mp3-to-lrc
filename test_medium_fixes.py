@@ -1,0 +1,104 @@
+"""Regression tests for the medium-priority defects found in the platform audit."""
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from fastapi.testclient import TestClient
+
+import main
+
+MP3 = Path(__file__).with_name("test_1s.mp3").read_bytes()
+
+
+class TimestampTests(unittest.TestCase):
+    def test_fraction_digits_are_a_decimal_fraction(self):
+        self.assertAlmostEqual(main.lrc_timestamp_to_seconds("[00:12.345]"), 12.345)
+        self.assertAlmostEqual(main.lrc_timestamp_to_seconds("[00:12.34]"), 12.34)
+        self.assertAlmostEqual(main.lrc_timestamp_to_seconds("[00:12.5]"), 12.5)
+        self.assertAlmostEqual(main.lrc_timestamp_to_seconds("[01:02]"), 62.0)
+
+    def test_formatting_rounds_instead_of_truncating(self):
+        self.assertEqual(main.seconds_to_lrc_timestamp(1.9), "[00:01.90]")
+        self.assertEqual(main.seconds_to_lrc_timestamp(2.0 - 0.1), "[00:01.90]")
+        self.assertEqual(main.seconds_to_lrc_timestamp(59.999), "[01:00.00]")
+        self.assertEqual(main.seconds_to_lrc_timestamp(0), "[00:00.00]")
+
+    def test_round_trip_is_stable(self):
+        for hundredths in range(0, 20000, 7):
+            stamp = main.seconds_to_lrc_timestamp(hundredths / 100)
+            self.assertEqual(main.seconds_to_lrc_timestamp(main.lrc_timestamp_to_seconds(stamp)), stamp)
+
+    def test_parse_keeps_lines_without_a_fraction(self):
+        lines = main.parse_lrc("[ar:Artist]\n[00:01.000] one\n[01:02] two\n[00:03.50] three\n")
+        self.assertEqual([line["text"] for line in lines], ["one", "two", "three"])
+
+
+class LocalCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.music = Path(self.tmp.name)
+        patcher = mock.patch.object(main, "MUSIC_DIR", self.music)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.client = TestClient(main.app)
+        (self.music / "song.mp3").write_bytes(MP3)
+
+
+class YearValidation(LocalCase):
+    def save(self, year):
+        return self.client.post("/update_tags", data={"filename": "song.mp3", "title": "T", "year": year})
+
+    def test_invalid_year_is_rejected_and_nothing_is_written(self):
+        before = (self.music / "song.mp3").read_bytes()
+        response = self.save("abcd")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Year", response.json()["detail"])
+        self.assertEqual((self.music / "song.mp3").read_bytes(), before)
+
+    def test_valid_and_empty_years_are_saved(self):
+        self.assertEqual(self.save("2024").status_code, 200)
+        self.assertEqual(self.client.get("/get_tags/song.mp3").json()["year"], "2024")
+        self.assertEqual(self.save("").status_code, 200)
+
+
+class SyncTesterUpload(LocalCase):
+    def test_non_audio_file_named_mp3_is_rejected_and_removed(self):
+        before = set(Path(tempfile.gettempdir()).glob("*.mp3"))
+        response = self.client.post(
+            "/upload_audio", files={"audio_file": ("fake.mp3", b"not audio at all", "audio/mpeg")})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(set(Path(tempfile.gettempdir()).glob("*.mp3")), before)
+
+
+class RangeRequests(LocalCase):
+    def get(self, value):
+        return self.client.get("/stream_local_audio/song.mp3", headers={"Range": value})
+
+    def test_normal_and_open_ended_ranges(self):
+        response = self.get("bytes=10-19")
+        self.assertEqual(response.status_code, 206)
+        self.assertEqual(response.content, MP3[10:20])
+        self.assertEqual(response.headers["content-range"], f"bytes 10-19/{len(MP3)}")
+        self.assertEqual(self.get("bytes=100-").content, MP3[100:])
+
+    def test_suffix_range_returns_the_last_bytes(self):
+        response = self.get("bytes=-100")
+        self.assertEqual(response.status_code, 206)
+        self.assertEqual(response.content, MP3[-100:])
+
+    def test_unusable_ranges_get_416_not_a_crash(self):
+        for value in ("bytes=abc-", f"bytes={len(MP3) + 5}-", "bytes=-", "items=0-5", "bytes=9-3"):
+            response = self.get(value)
+            self.assertEqual(response.status_code, 416, value)
+            self.assertEqual(response.headers["content-range"], f"bytes */{len(MP3)}")
+
+    def test_no_range_returns_the_whole_file(self):
+        response = self.client.get("/stream_local_audio/song.mp3")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, MP3)
+
+
+if __name__ == "__main__":
+    unittest.main()

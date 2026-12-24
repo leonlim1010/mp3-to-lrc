@@ -313,19 +313,20 @@ def transcribe_audio(tmp_path: str) -> list:
 # ---------------------------------------------------------------------------
 def seconds_to_lrc_timestamp(seconds: float) -> str:
     """Convert float seconds → [mm:ss.xx] LRC timestamp."""
-    minutes = int(seconds // 60)
-    secs = seconds % 60
-    centiseconds = int((secs % 1) * 100)
-    return f"[{minutes:02d}:{int(secs):02d}.{centiseconds:02d}]"
+    # Round once, in whole centiseconds, so 1.9 s never prints as 01.89.
+    total_cs = max(0, round(seconds * 100))
+    minutes, rest = divmod(total_cs, 6000)
+    return f"[{minutes:02d}:{rest // 100:02d}.{rest % 100:02d}]"
 
 
 def lrc_timestamp_to_seconds(ts: str) -> float:
-    """Parse [mm:ss.xx] → float seconds."""
-    m = re.match(r"\[(\d+):(\d+)\.(\d+)\]", ts)
+    """Parse [mm:ss], [mm:ss.xx] or [mm:ss.xxx] → float seconds."""
+    m = re.match(r"\[(\d+):(\d+)(?:[.:](\d+))?\]", ts)
     if not m:
         return 0.0
-    minutes, secs, cs = int(m.group(1)), int(m.group(2)), int(m.group(3))
-    return minutes * 60 + secs + cs / 100
+    # The digits after the separator are a decimal fraction: .5 = .50 = .500
+    fraction = float(f"0.{m.group(3)}") if m.group(3) else 0.0
+    return int(m.group(1)) * 60 + int(m.group(2)) + fraction
 
 
 def segments_to_lrc(segments: list) -> str:
@@ -351,7 +352,7 @@ def parse_lrc(content: str) -> list:
     pending_index = None
     for raw_line in content.splitlines():
         line = raw_line.strip()
-        m = re.match(r"(\[\d+:\d+\.\d+\])(.*)", line)
+        m = re.match(r"(\[\d+:\d+(?:[.:]\d+)?\])(.*)", line)
         if m:
             result.append({
                 "timestamp_str": m.group(1),
@@ -812,6 +813,50 @@ def get_modified_lrc(filename: str, request: Request):
     return JSONResponse(content={"filename": filename, "lines": parsed})
 
 
+def _parse_byte_range(header: str, size: int):
+    """(start, end) for a single 'bytes=' range, or None when it cannot be served."""
+    m = re.fullmatch(r"\s*bytes=(\d*)-(\d*)\s*", header)
+    if not m or (not m.group(1) and not m.group(2)):
+        return None
+    if not m.group(1):                      # "bytes=-500": the last 500 bytes
+        length = int(m.group(2))
+        return (max(0, size - length), size - 1) if length and size else None
+    start = int(m.group(1))
+    end = min(int(m.group(2)) if m.group(2) else size - 1, size - 1)
+    return (start, end) if start <= end else None
+
+
+def _stream_mp3(file_path: Path, request: Request):
+    """Send an MP3 with HTTP Range support so the audio player can seek."""
+    size = file_path.stat().st_size
+    start, end, status = 0, size - 1, 200
+    range_header = request.headers.get("range")
+    if range_header:
+        wanted = _parse_byte_range(range_header, size)
+        if wanted is None:
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+        start, end = wanted
+        status = 206
+    length = end - start + 1
+
+    def chunks():
+        with open(file_path, "rb") as f:
+            f.seek(start)
+            remaining = length
+            while remaining > 0:
+                data = f.read(min(1024 * 256, remaining))
+                if not data:
+                    break
+                remaining -= len(data)
+                yield data
+
+    headers = {"Accept-Ranges": "bytes", "Content-Length": str(length)}
+    if status == 206:
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    return StreamingResponse(chunks(), status_code=status, media_type="audio/mpeg",
+                             headers=headers)
+
+
 @app.post("/upload_audio")
 def upload_audio(request: Request, audio_file: UploadFile = File(...)):
     """
@@ -826,6 +871,15 @@ def upload_audio(request: Request, audio_file: UploadFile = File(...)):
 
     token = str(uuid.uuid4())
     tmp_path = _save_upload(audio_file, MAX_UPLOAD_BYTES if IS_CLOUD else None)
+    try:
+        _validate_tag_mp3(Path(tmp_path))
+    except HTTPException as exc:
+        os.remove(tmp_path)
+        if exc.status_code != 400:
+            raise
+        raise HTTPException(status_code=400, detail=(
+            "This file does not contain valid MP3 audio. It may be another "
+            "format renamed to .mp3, or damaged."))
 
     with _token_lock:
         _audio_tokens[token] = {"path": tmp_path, "created_at": time.time()}
@@ -849,59 +903,8 @@ async def stream_audio(token: str, request: Request):
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="Temp audio file missing.")
 
-    file_size = file_path.stat().st_size
-    range_header = request.headers.get("range")
+    return _stream_mp3(file_path, request)
 
-    chunk_size = 1024 * 256  # 256 KB chunks
-
-    if range_header:
-        # Parse "bytes=start-end"
-        range_val = range_header.strip().replace("bytes=", "")
-        parts = range_val.split("-")
-        start = int(parts[0]) if parts[0] else 0
-        end = int(parts[1]) if parts[1] else file_size - 1
-        end = min(end, file_size - 1)
-        content_length = end - start + 1
-
-        def iter_range():
-            with open(file_path, "rb") as f:
-                f.seek(start)
-                remaining = content_length
-                while remaining > 0:
-                    data = f.read(min(chunk_size, remaining))
-                    if not data:
-                        break
-                    remaining -= len(data)
-                    yield data
-
-        return StreamingResponse(
-            iter_range(),
-            status_code=206,
-            media_type="audio/mpeg",
-            headers={
-                "Content-Range": f"bytes {start}-{end}/{file_size}",
-                "Accept-Ranges": "bytes",
-                "Content-Length": str(content_length),
-            },
-        )
-    else:
-        def iter_full():
-            with open(file_path, "rb") as f:
-                while True:
-                    data = f.read(chunk_size)
-                    if not data:
-                        break
-                    yield data
-
-        return StreamingResponse(
-            iter_full(),
-            status_code=200,
-            media_type="audio/mpeg",
-            headers={
-                "Accept-Ranges": "bytes",
-                "Content-Length": str(file_size),
-            },
-        )
 
 @app.get("/stream_local_audio/{filename}")
 async def stream_local_audio(filename: str, request: Request):
@@ -919,59 +922,8 @@ async def stream_local_audio(filename: str, request: Request):
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="MP3 file not found.")
 
-    file_size = file_path.stat().st_size
-    range_header = request.headers.get("range")
+    return _stream_mp3(file_path, request)
 
-    chunk_size = 1024 * 256  # 256 KB chunks
-
-    if range_header:
-        # Parse "bytes=start-end"
-        range_val = range_header.strip().replace("bytes=", "")
-        parts = range_val.split("-")
-        start = int(parts[0]) if parts[0] else 0
-        end = int(parts[1]) if parts[1] else file_size - 1
-        end = min(end, file_size - 1)
-        content_length = end - start + 1
-
-        def iter_range():
-            with open(file_path, "rb") as f:
-                f.seek(start)
-                remaining = content_length
-                while remaining > 0:
-                    data = f.read(min(chunk_size, remaining))
-                    if not data:
-                        break
-                    remaining -= len(data)
-                    yield data
-
-        return StreamingResponse(
-            iter_range(),
-            status_code=206,
-            media_type="audio/mpeg",
-            headers={
-                "Content-Range": f"bytes {start}-{end}/{file_size}",
-                "Accept-Ranges": "bytes",
-                "Content-Length": str(content_length),
-            },
-        )
-    else:
-        def iter_full():
-            with open(file_path, "rb") as f:
-                while True:
-                    data = f.read(chunk_size)
-                    if not data:
-                        break
-                    yield data
-
-        return StreamingResponse(
-            iter_full(),
-            status_code=200,
-            media_type="audio/mpeg",
-            headers={
-                "Accept-Ranges": "bytes",
-                "Content-Length": str(file_size),
-            },
-        )
 
 
 @app.post("/save_lrc")
@@ -1115,6 +1067,11 @@ def _write_tags(file_path: Path, title: str, artist: str, album: str,
     if not MUTAGEN_AVAILABLE:
         raise HTTPException(status_code=500, detail="mutagen not installed.")
     _validate_tag_mp3(file_path)
+    year = year.strip()
+    if year and not re.fullmatch(r"\d{4}(-\d{2}(-\d{2})?)?", year):
+        # Anything else is silently discarded by the tag format.
+        raise HTTPException(status_code=400, detail=(
+            "Year must be four digits, for example 2024. No changes were saved."))
     try:
         from mutagen.id3 import TPE2
         # Edit ID3 only after verifying that the underlying audio is MP3.
