@@ -78,6 +78,7 @@
             }), 10000, 'Configuration request'
         );
         window.appConfig = config;
+        showEnvironmentBadge(config.environment);
         if (!config.accounts_enabled) {
             updateAccountUi(null, false);
             return;
@@ -159,6 +160,21 @@
         }
         return nativeFetch(input, { ...init, headers });
     };
+
+    // Label every non-production site so test data is never mistaken for real.
+    function showEnvironmentBadge(environment) {
+        const brand = document.querySelector('.brand');
+        if (!brand || !environment || environment === 'production') return;
+        const badge = document.createElement('span');
+        badge.id = 'environment-badge';
+        badge.textContent = environment.toUpperCase();
+        badge.title = `This is the ${environment} environment, not the live site.`;
+        badge.style.cssText = 'margin-left:0.5rem;padding:0.1rem 0.5rem;border-radius:999px;' +
+            'font-size:0.7rem;font-weight:600;letter-spacing:0.05em;color:#1a1200;' +
+            `background:${environment === 'uat' ? '#ffb74d' : '#80cbc4'};`;
+        brand.appendChild(badge);
+        document.title = `[${environment.toUpperCase()}] ${document.title}`;
+    }
 
     function updateAccountUi(user, enabled, error) {
         const status = document.getElementById('account-status');

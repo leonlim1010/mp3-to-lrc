@@ -3,6 +3,64 @@
 FastAPI application for MP3-to-LRC transcription, lyric correction, sync
 testing, and ID3 tag management.
 
+## Environments
+
+| Environment | Where | Git branch | Data |
+|---|---|---|---|
+| Local (dev) | Your PC, `run_app.bat` | any | Files in your Music folder, local Whisper, no accounts |
+| UAT | Second Render web service | `uat` | Separate Supabase project and Groq key |
+| Production | `music-management-l6n6.onrender.com` | `main` | Production Supabase project |
+
+Workflow: build on a feature branch, merge it into `uat`, test on the UAT
+site, then merge `uat` into `main`. Render deploys each branch to its own
+service, so nothing reaches production until it is merged into `main`.
+
+Every site except production shows a badge (`UAT`, `LOCAL`) beside the logo.
+The name comes from the `APP_ENV` variable; `/health` also reports it.
+
+### Setting up UAT (one time)
+
+1. **Supabase:** create a second project (for example `soniscript-uat`). In
+   **SQL Editor**, run `supabase_schema.sql`. In **Authentication >
+   Providers**, enable Anonymous and Email. Google sign-in is optional in UAT;
+   it needs the UAT project's callback URL added in Google Cloud.
+2. **Groq:** create a second API key at console.groq.com so UAT testing is
+   visible separately from production use.
+3. **Render:** New > Web Service > this repository, branch `uat`, runtime
+   Docker, free instance. Add these environment variables:
+
+   ```text
+   APP_ENV=uat
+   SUPABASE_URL=https://YOUR_UAT_PROJECT.supabase.co
+   SUPABASE_PUBLISHABLE_KEY=YOUR_UAT_PUBLISHABLE_KEY
+   GROQ_API_KEY=YOUR_UAT_GROQ_KEY
+   RATE_LIMIT_SALT=A_DIFFERENT_LONG_RANDOM_SECRET
+   ```
+
+4. **Supabase again:** in **Authentication > URL Configuration**, add the new
+   Render URL and `http://localhost:8000` as redirect URLs.
+5. Open the UAT URL. The header should show a `UAT` badge, and
+   `/health` should return `"environment": "uat"`.
+
+On the production Render service, check that **Branch** is `main`.
+
+### Running cloud mode on your PC
+
+To exercise accounts, quotas and Groq without deploying, copy
+`.env.uat.example` to `.env.uat`, fill in the UAT keys, and run
+`run_uat_local.bat`. It serves the cloud version at `http://localhost:8000`
+against the UAT Supabase project. Never put production keys in this file.
+
+### Local music folder
+
+Local mode reads and writes `C:\Users\User\Music`. Set the `MUSIC_DIR`
+environment variable to use another folder, for example when testing.
+
+### Changing the database
+
+When `supabase_schema.sql` changes, run it in the UAT project first, test,
+then run it in the production project before merging to `main`.
+
 ## Cloud account setup
 
 1. Create a Supabase project.

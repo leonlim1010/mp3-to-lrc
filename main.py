@@ -87,6 +87,9 @@ async def lifespan(app_: FastAPI):
 
 
 IS_CLOUD = bool(os.environ.get("RENDER") or os.environ.get("IS_CLOUD"))
+# Which deployment this is: "production", "uat" or "local". Shown in the page
+# header (except in production) so testers can tell the sites apart.
+APP_ENV = (os.environ.get("APP_ENV") or ("production" if IS_CLOUD else "local")).strip().lower()
 
 # The interactive API pages list every endpoint, so they stay off the public site.
 app = FastAPI(
@@ -106,7 +109,7 @@ if IS_CLOUD:
     MUSIC_DIR = Path(tempfile.gettempdir()) / "music_lrc"
     print(f"Running in CLOUD mode. Using Groq API for transcription. Output: {MUSIC_DIR}")
 else:
-    MUSIC_DIR = Path(r"C:\Users\User\Music")
+    MUSIC_DIR = Path(os.environ.get("MUSIC_DIR") or r"C:\Users\User\Music")
     print(f"Running in LOCAL mode. Using local Whisper. Music directory: {MUSIC_DIR}")
 
 MUSIC_DIR.mkdir(parents=True, exist_ok=True)
@@ -417,7 +420,7 @@ def _map_token_boundaries(original_keys: list, reference_keys: list) -> list:
 @app.get("/health")
 async def health_check():
     return {"status": "ok", "mode": "cloud" if IS_CLOUD else "local",
-            "accounts": cloud_store.ENABLED}
+            "accounts": cloud_store.ENABLED, "environment": APP_ENV}
 
 
 @app.get("/api/config")
@@ -425,6 +428,7 @@ async def public_config():
     """Browser-safe configuration; never expose server-side secrets here."""
     return {
         "cloud": IS_CLOUD,
+        "environment": APP_ENV,
         "accounts_enabled": cloud_store.ENABLED,
         "supabase_url": cloud_store.SUPABASE_URL if cloud_store.ENABLED else "",
         "supabase_key": cloud_store.SUPABASE_KEY if cloud_store.ENABLED else "",

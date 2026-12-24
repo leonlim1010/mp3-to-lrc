@@ -4,6 +4,11 @@ __pycache__/
 *.py[cod]
 *$py.class
 
+# Environment files hold keys; only the .example templates are committed
+.env
+.env.*
+!.env.*.example
+
 # Local media recovery backups and tools
 recovery/
 

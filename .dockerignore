@@ -8,3 +8,5 @@ test_*.py
 test_*.mp3
 id3_debug.txt
 *.bat
+.env
+.env.*
