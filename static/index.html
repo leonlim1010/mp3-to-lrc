@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SoniScript — MP3 to LRC</title>
     <meta name="description" content="Transcribe MP3 files to LRC and correct lyrics with precise timestamps.">
-    <link rel="stylesheet" href="/static/style.css?v=20261225-2">
+    <link rel="stylesheet" href="/static/style.css?v=20261226-2">
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600&display=swap" rel="stylesheet">
 </head>
 
@@ -29,16 +29,13 @@
             <nav class="tab-bar" role="tablist">
                 <button class="tab active" id="tab-upload" role="tab" aria-selected="true"
                     onclick="switchTab('upload')">
-                    <span class="tab-icon">📁</span> Upload & Transcribe
+                    <span class="tab-icon">📁</span> Transcribe
                 </button>
-                <button class="tab" id="tab-editor" role="tab" aria-selected="false" onclick="switchTab('editor')">
-                    <span class="tab-icon">✏️</span> LRC Editor
-                </button>
-                <button class="tab" id="tab-tester" role="tab" aria-selected="false" onclick="switchTab('tester')">
-                    <span class="tab-icon">🎧</span> Sync Tester
+                <button class="tab" id="tab-lyrics" role="tab" aria-selected="false" onclick="switchTab('lyrics')">
+                    <span class="tab-icon">🎧</span> Lyrics
                 </button>
                 <button class="tab" id="tab-tags" role="tab" aria-selected="false" onclick="switchTab('tags')">
-                    <span class="tab-icon">🏷️</span> Tag Manager
+                    <span class="tab-icon">🏷️</span> Tags
                 </button>
             </nav>
             <div class="header-actions">
@@ -124,238 +121,120 @@
                             </button>
                         </div>
                     </div>
+                    <p class="queue-summary" id="queue-summary" aria-live="polite"></p>
+                    <div class="queue-progress" id="queue-progress" hidden><span id="queue-progress-bar"></span></div>
                     <div class="file-queue" id="file-queue"></div>
-                    <p class="queue-hint">Cloud LRC files are saved privately to your account. Download important files as a backup.</p>
+                    <p class="queue-hint" id="queue-hint">When a file is done, press Open to check the words and timing.</p>
                 </div>
             </div>
         </section>
 
         <!-- ================================================================
-             TAB 2: LRC Editor
+             TAB 2: Lyrics (listen, correct the words, fix the timing)
         ================================================================ -->
-        <section class="tab-panel" id="panel-editor" role="tabpanel" style="display:none;">
+        <section class="tab-panel" id="panel-lyrics" role="tabpanel" style="display:none;">
             <div class="panel-inner editor-layout">
 
-                <!-- Left: File list -->
                 <aside class="editor-sidebar card" id="editor-sidebar">
                     <div class="sidebar-header">
-                        <h2 class="card-title">LRC Files</h2>
+                        <h2 class="card-title">Lyrics library</h2>
                         <div class="sidebar-header-actions">
                             <span class="file-count-badge" id="file-count-badge" style="display:none;"></span>
-                            <button class="btn btn-ghost icon-btn" title="Refresh" onclick="loadLrcList()">↻</button>
+                            <label class="btn btn-ghost lib-import-btn" title="Add an .lrc file from your device">
+                                <input type="file" id="lyrics-import-input" accept=".lrc" hidden>
+                                Import
+                            </label>
+                            <button class="btn btn-ghost icon-btn" id="lyrics-refresh-btn" title="Refresh" aria-label="Refresh list">↻</button>
                         </div>
                     </div>
                     <div class="sidebar-search-wrap">
                         <span class="search-icon">🔍</span>
                         <input type="search" id="lrc-search" class="lrc-search-input" placeholder="Search files…"
-                            oninput="filterLrcList(this.value)" autocomplete="off">
+                            autocomplete="off" aria-label="Search lyrics files">
                     </div>
-                    <div class="lrc-list" id="lrc-list">
-                        <p class="empty-state">No LRC files found.<br>Transcribe some MP3s first.</p>
+                    <div class="lrc-list" id="lyrics-list">
+                        <p class="empty-state">No lyrics yet. Transcribe an MP3 or import an .lrc file.</p>
                     </div>
                 </aside>
-                <!-- Resize handle -->
                 <div class="sidebar-resizer" id="sidebar-resizer" title="Drag to resize"></div>
 
-                <!-- Right: Editor -->
-                <main class="editor-main card" id="editor-main">
-                    <div class="editor-empty" id="editor-empty">
-                        <span class="editor-empty-icon">←</span>
-                        <p>Select an LRC file to start editing</p>
+                <main class="editor-main card" id="lyrics-main">
+                    <div class="editor-empty" id="lyrics-empty">
+                        <span class="editor-empty-icon">🎧</span>
+                        <p>Choose a file to listen, correct the words and fix the timing</p>
                     </div>
 
-                    <div class="editor-content" id="editor-content" style="display:none;">
-                        <div class="editor-top-bar">
-                            <span class="editor-filename" id="editor-filename"></span>
-                            <button class="btn btn-ghost" id="download-btn" onclick="downloadSelectedLrc()">Download</button>
-                            <button class="btn btn-ghost" id="delete-btn" onclick="deleteSelectedLrc()">Delete</button>
-                            <button class="btn btn-primary" id="auto-align-btn" onclick="toggleAutoAlign()">Auto-align Full Lyrics</button>
-                            <button class="btn btn-success" id="save-btn" onclick="saveModified()">
-                                💾 Save as Modified
-                            </button>
+                    <div class="ly-content" id="lyrics-content" hidden>
+                        <div class="ly-top-bar">
+                            <div class="ly-title">
+                                <span class="editor-filename" id="lyrics-filename"></span>
+                                <span class="status-chip" id="lyrics-status-chip"></span>
+                                <span class="ly-dirty" id="lyrics-dirty" hidden>Unsaved changes</span>
+                            </div>
+                            <div class="ly-actions">
+                                <button class="btn btn-ghost" id="revert-btn" hidden title="Go back to the original transcription">Revert</button>
+                                <button class="btn btn-ghost" id="delete-btn">Delete</button>
+                                <button class="btn btn-ghost" id="download-btn">Download</button>
+                                <button class="btn btn-success" id="lyrics-save-btn" disabled>💾 Save</button>
+                            </div>
                         </div>
 
-                        <div class="auto-align-box" id="auto-align-box" style="display:none;">
+                        <div class="ly-player">
+                            <audio id="ly-audio" class="ly-audio" controls preload="metadata"></audio>
+                            <div class="ly-audio-row">
+                                <span class="ly-audio-name" id="ly-audio-name"></span>
+                                <label class="btn btn-primary ly-audio-pick" id="ly-audio-pick-label">
+                                    <input type="file" id="ly-audio-input" accept=".mp3,audio/*" hidden>
+                                    Choose MP3
+                                </label>
+                            </div>
+                        </div>
+
+                        <div class="ly-toolbar">
+                            <button class="btn btn-ghost" id="ly-paste-btn">📋 Paste full lyrics</button>
+                            <div class="ly-shift" role="group" aria-label="Shift all lines">
+                                <span class="ly-shift-label">Shift all</span>
+                                <button class="btn btn-ghost" id="ly-shift-minus" title="All lines 0.1 seconds earlier">−0.1s</button>
+                                <span class="offset-val" id="ly-shift-val">0.0s</span>
+                                <button class="btn btn-ghost" id="ly-shift-plus" title="All lines 0.1 seconds later">+0.1s</button>
+                            </div>
+                            <button class="btn btn-ghost" id="ly-undo-btn" disabled>↶ Undo</button>
+                            <button class="btn btn-ghost" id="ly-add-btn">＋ Add line</button>
+                            <span class="ly-line-info" id="ly-line-info"></span>
+                        </div>
+
+                        <div class="auto-align-box" id="auto-align-box" hidden>
                             <div>
-                                <h3>Paste completed lyrics</h3>
-                                <p>Line breaks do not need to match. Existing timestamps remain unchanged.</p>
+                                <h3>Paste the complete lyrics</h3>
+                                <p>Line breaks do not need to match. The times of your lines stay as they are.</p>
                             </div>
-                            <textarea id="reference-lyrics" placeholder="Paste the complete, accurate lyrics here..." spellcheck="false"></textarea>
+                            <textarea id="reference-lyrics" placeholder="Paste the complete, accurate lyrics here..." spellcheck="false" aria-label="Complete lyrics"></textarea>
                             <div class="auto-align-actions">
-                                <button class="btn btn-ghost" onclick="toggleAutoAlign(false)">Cancel</button>
-                                <button class="btn btn-primary" id="generate-review-btn" onclick="generateAlignmentReview()">Compare &amp; Review</button>
+                                <button class="btn btn-ghost" id="ly-align-cancel">Cancel</button>
+                                <button class="btn btn-primary" id="generate-review-btn">Compare &amp; review</button>
                             </div>
                         </div>
 
-                        <div class="alignment-review" id="alignment-review" style="display:none;">
+                        <div class="alignment-review" id="alignment-review" hidden>
                             <div class="review-heading">
-                                <div><h3>Review proposed lyrics</h3><p id="alignment-summary"></p></div>
+                                <div><h3>Review the proposed lyrics</h3><p id="alignment-summary"></p></div>
                                 <div class="auto-align-actions">
-                                    <button class="btn btn-ghost" onclick="closeAlignmentReview()">Cancel</button>
-                                    <button class="btn btn-success" onclick="applyAlignmentReview()">Apply to Editor</button>
+                                    <button class="btn btn-ghost" id="ly-review-cancel">Cancel</button>
+                                    <button class="btn btn-success" id="ly-review-apply">Apply to lines</button>
                                 </div>
                             </div>
-                            <p class="review-note">Check low-confidence rows and edit any proposal. Applying here does not save the LRC.</p>
+                            <p class="review-note">Check the low-match rows and edit any proposal. Applying does not save the file.</p>
                             <div class="review-table" id="alignment-review-rows"></div>
                         </div>
 
-                        <div class="editor-columns">
-                            <!-- Left column: timestamps + original text (read-only) -->
-                            <div class="editor-col">
-                                <h3 class="col-title">Original Transcription <span class="col-badge">read-only</span>
-                                </h3>
-                                <div class="timestamps-panel" id="timestamps-panel"></div>
-                            </div>
+                        <div class="ly-rows" id="ly-rows"></div>
 
-                            <!-- Right column: editable lyrics -->
-                            <div class="editor-col">
-                                <h3 class="col-title">Your Corrected Lyrics <span
-                                        class="col-badge edit-badge">editable</span></h3>
-                                <textarea id="lyrics-editor" class="lyrics-textarea"
-                                    placeholder="Edit the lyrics here — one line per timestamp row on the left."
-                                    spellcheck="false"></textarea>
-                                <p class="line-count-hint" id="line-count-hint"></p>
-                            </div>
+                        <div class="ly-stamp-bar">
+                            <button class="btn btn-primary ly-stamp-btn" id="ly-stamp-btn">🎯 Stamp line 1</button>
+                            <span class="ly-stamp-hint">Sets the marked line to the current play time. Keyboard: Enter, or Ctrl+Enter while typing.</span>
                         </div>
                     </div>
                 </main>
-
-            </div>
-        </section>
-
-        <!-- ================================================================
-             TAB 3: Sync Tester
-        ================================================================ -->
-        <section class="tab-panel" id="panel-tester" role="tabpanel" style="display:none;">
-            <div class="panel-inner tester-layout">
-
-                <!-- Setup card -->
-                <div class="card tester-setup-card">
-                    <h2 class="card-title">🎧 Sync Tester Setup</h2>
-
-                    <!-- LRC picker -->
-                    <div class="tester-field">
-                        <label class="tester-label">LRC File</label>
-                        <div class="tester-select-row">
-                            <select id="tester-lrc-select" class="tester-select">
-                                <option value="">— select a file —</option>
-                            </select>
-                            <button class="btn btn-ghost icon-btn" title="Refresh list"
-                                onclick="loadTesterLrcList()">↻</button>
-                        </div>
-                        <p class="tester-hint">Corrected lyrics are listed first, then your other LRC files</p>
-                    </div>
-
-                    <!-- MP3 pick -->
-                    <div class="tester-field tester-mp3-library">
-                        <label class="tester-label">MP3 File</label>
-                        <div class="tester-select-row">
-                            <select id="tester-mp3-select" class="tester-select">
-                                <option value="">— select a file —</option>
-                            </select>
-                            <button class="btn btn-ghost icon-btn" title="Refresh list"
-                                onclick="loadTesterMp3List()">↻</button>
-                        </div>
-                        <p class="tester-hint">MP3 files in your Music folder</p>
-                    </div>
-
-                    <!-- Divider -->
-                    <div class="tester-divider">
-                        <span>or upload custom files</span>
-                    </div>
-
-                    <!-- Custom LRC upload -->
-                    <div class="tester-field">
-                        <label class="tester-label">Custom LRC File</label>
-                        <label class="tester-file-label" id="custom-lrc-label">
-                            <input type="file" id="custom-lrc-input" accept=".lrc" hidden
-                                onchange="onCustomLrcPicked(this)">
-                            <span class="tester-file-icon">📄</span>
-                            <span id="custom-lrc-name">Browse .lrc file…</span>
-                        </label>
-                    </div>
-
-                    <!-- Custom MP3 upload -->
-                    <div class="tester-field">
-                        <label class="tester-label">Custom MP3 File</label>
-                        <label class="tester-file-label" id="mp3-label">
-                            <input type="file" id="tester-mp3-input" accept=".mp3" hidden onchange="onMp3Picked(this)">
-                            <span class="tester-file-icon">🎵</span>
-                            <span id="tester-mp3-name">Browse .mp3 file…</span>
-                        </label>
-                    </div>
-
-                    <!-- Load button -->
-                    <button class="btn btn-primary tester-load-btn" id="tester-load-btn" onclick="loadTesterFiles()">
-                        <span class="btn-icon">▶</span> Load &amp; Play
-                    </button>
-
-                    <!-- Status -->
-                    <p class="tester-status" id="tester-status"></p>
-                </div>
-
-                <!-- Player card -->
-                <div class="card tester-player-card" id="tester-player-card">
-
-                    <!-- Empty state -->
-                    <div class="tester-empty" id="tester-empty">
-                        <span class="editor-empty-icon">🎵</span>
-                        <p>Load an MP3 + LRC file to start testing sync</p>
-                    </div>
-
-                    <!-- Player (hidden until loaded) -->
-                    <div class="tester-player-content" id="tester-player-content" style="display:none;">
-
-                        <!-- Song info bar -->
-                        <div class="tester-song-bar">
-                            <div class="tester-song-info">
-                                <span class="tester-song-icon">🎵</span>
-                                <div>
-                                    <div class="tester-song-title" id="tester-song-title">—</div>
-                                    <div class="tester-song-sub" id="tester-song-lrc">—</div>
-                                </div>
-                            </div>
-                            <div class="tester-line-badge" id="tester-line-badge">Line — / —</div>
-                        </div>
-
-                        <!-- Tools panel (Offset & Tap to Stamp) -->
-                        <div class="tester-tools-panel" id="tester-tools-panel">
-                            <div class="tools-group">
-                                <label class="tools-label">Global Offset</label>
-                                <div class="offset-controls">
-                                    <button class="btn btn-ghost icon-btn" id="offset-minus-btn" title="-0.1s" onclick="adjustGlobalOffset(-0.1)">-0.1s</button>
-                                    <span class="offset-val" id="global-offset-val">0.0s</span>
-                                    <button class="btn btn-ghost icon-btn" id="offset-plus-btn" title="+0.1s" onclick="adjustGlobalOffset(0.1)">+0.1s</button>
-                                </div>
-                            </div>
-                            
-                            <div class="tools-group">
-                                <label class="tools-label">Tap to Stamp</label>
-                                <button class="btn btn-ghost" id="tap-mode-btn" onclick="toggleTapMode()">
-                                    <span class="btn-icon">🎯</span> Off
-                                </button>
-                                <span class="tools-hint" id="tap-mode-hint" style="display:none;">Click a line, press <strong>Enter</strong></span>
-                            </div>
-
-                            <div class="tools-group tools-right">
-                                <button class="btn btn-success" id="tester-save-lrc-btn" onclick="saveTesterLrc()">
-                                    💾 Overwrite LRC
-                                </button>
-                            </div>
-                        </div>
-
-                        <!-- Audio element -->
-                        <audio id="tester-audio" class="tester-audio" controls>
-                            Your browser does not support the audio element.
-                        </audio>
-
-                        <!-- Lyrics karaoke display -->
-                        <div class="tester-lyrics-wrap" id="tester-lyrics-wrap">
-                            <!-- Lines rendered by JS -->
-                        </div>
-
-                    </div>
-                </div>
 
             </div>
         </section>
@@ -572,7 +451,7 @@
     <dialog class="modal guide-modal" id="guide-modal">
         <button class="modal-close" onclick="this.closest('dialog').close()" aria-label="Close">&times;</button>
         <h2>How to use SoniScript</h2>
-        <ol><li>Upload an MP3 and select <strong>Transcribe All</strong>.</li><li>Open your private LRC in the Editor to correct lyrics.</li><li>Use Sync Tester to adjust timing, then download a backup.</li></ol>
+        <ol><li>Upload an MP3 and select <strong>Transcribe All</strong>.</li><li>Press <strong>Open</strong> to go to Lyrics: listen, correct the words and fix the timing on one screen.</li><li>Press <strong>Save</strong>. The file keeps its name and shows Draft, Corrected or Synced. Download a backup.</li></ol>
         <h3>Account and storage rules</h3>
         <ul><li>Guest files are private but expire after 7 days. Clearing browser data can remove access.</li><li>Signed-in files are private and retained until you delete them.</li><li>MP3 uploads are temporary and deleted after processing; only LRC text is stored.</li></ul>
         <h3>Usage rules</h3>
@@ -580,9 +459,33 @@
         <p>AI transcription can contain mistakes, especially with noise, music, accents, or overlapping voices. Always review the result.</p>
     </dialog>
 
+    <div class="ly-menu" id="ly-menu" role="menu" hidden>
+        <button type="button" role="menuitem" data-act="play">▶ Play from here</button>
+        <button type="button" role="menuitem" data-act="now">Set time to now</button>
+        <div class="ly-menu-nudge">
+            <button type="button" role="menuitem" data-act="minus" title="0.1 seconds earlier">−0.1s</button>
+            <button type="button" role="menuitem" data-act="plus" title="0.1 seconds later">+0.1s</button>
+        </div>
+        <button type="button" role="menuitem" data-act="above">Add line above</button>
+        <button type="button" role="menuitem" data-act="below">Add line below</button>
+        <button type="button" role="menuitem" data-act="split">Split line at cursor</button>
+        <button type="button" role="menuitem" data-act="merge">Merge with next line</button>
+        <button type="button" role="menuitem" data-act="delete" class="ly-menu-danger">Delete line</button>
+    </div>
+
+    <dialog class="modal confirm-modal" id="confirm-modal">
+        <p id="confirm-message"></p>
+        <div class="confirm-actions">
+            <button class="btn btn-ghost" id="confirm-cancel">Cancel</button>
+            <button class="btn btn-primary" id="confirm-ok">OK</button>
+        </div>
+    </dialog>
+    <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.112.2"></script>
-    <script src="/static/auth.js?v=20261225-2"></script>
-    <script src="/static/script.js?v=20261225-2"></script>
+    <script src="/static/auth.js?v=20261226-2"></script>
+    <script src="/static/script.js?v=20261226-2"></script>
+    <script src="/static/lyrics.js?v=20261226-2"></script>
 </body>
 
 </html>

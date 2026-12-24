@@ -1,40 +1,137 @@
 /* =========================================================
-   SoniScript ...script.js
-   Tab 1: Upload & Transcribe (batch)
-   Tab 2: LRC Editor (correct lyrics, preserve timestamps)
+   SoniScript — script.js
+   Shared helpers, the Transcribe tab and the Tags tab.
+   The Lyrics tab lives in lyrics.js.
    ========================================================= */
 
 // ---------------------------------------------------------------------------
 // Tab switching
 // ---------------------------------------------------------------------------
 function switchTab(name) {
-    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.tab').forEach(t => {
+        t.classList.remove('active');
+        t.setAttribute('aria-selected', 'false');
+    });
     document.querySelectorAll('.tab-panel').forEach(p => { p.style.display = 'none'; p.classList.remove('active'); });
 
-    document.getElementById(`tab-${name}`).classList.add('active');
+    const tab = document.getElementById(`tab-${name}`);
+    tab.classList.add('active');
+    tab.setAttribute('aria-selected', 'true');
     const panel = document.getElementById(`panel-${name}`);
     panel.style.display = 'flex';
     panel.classList.add('active');
 
-    if (name === 'editor') loadLrcList();
-    if (name === 'tester') {
-        loadTesterLrcList();
-        loadTesterMp3List();
-    }
+    if (name === 'lyrics' && window.lyricsStudio) window.lyricsStudio.show();
     if (name === 'tags') loadTagMp3List();
 }
 
 // ---------------------------------------------------------------------------
-// Tab 1 ...Drop zone
+// Messages: short notices and yes/no questions inside the page
+// ---------------------------------------------------------------------------
+function toast(message, type = 'info', milliseconds = 4500) {
+    const stack = document.getElementById('toast-stack');
+    if (!stack) return;
+    const note = document.createElement('div');
+    note.className = `toast toast-${type}`;
+    note.textContent = message;
+    note.addEventListener('click', () => note.remove());
+    stack.appendChild(note);
+    while (stack.children.length > 4) stack.firstChild.remove();
+    setTimeout(() => note.remove(), type === 'error' ? Math.max(milliseconds, 7000) : milliseconds);
+}
+
+function askConfirm(message, okLabel = 'OK') {
+    const dialog = document.getElementById('confirm-modal');
+    const ok = document.getElementById('confirm-ok');
+    const cancel = document.getElementById('confirm-cancel');
+    document.getElementById('confirm-message').textContent = message;
+    ok.textContent = okLabel;
+    return new Promise(resolve => {
+        const finish = answer => {
+            ok.removeEventListener('click', yes);
+            cancel.removeEventListener('click', no);
+            dialog.removeEventListener('close', no);
+            if (dialog.open) dialog.close();
+            resolve(answer);
+        };
+        const yes = () => finish(true);
+        const no = () => finish(false);
+        ok.addEventListener('click', yes);
+        cancel.addEventListener('click', no);
+        dialog.addEventListener('close', no);
+        dialog.showModal();
+        cancel.focus();
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Tab 1 ...Drop zone and queue
 // ---------------------------------------------------------------------------
 const dropZone = document.getElementById('drop-zone');
 const fileInput = document.getElementById('file-input');
 const queueCard = document.getElementById('queue-card');
 const fileQueue = document.getElementById('file-queue');
 const transcribeBtn = document.getElementById('transcribe-btn');
+const queueSummary = document.getElementById('queue-summary');
+const queueProgress = document.getElementById('queue-progress');
+const queueProgressBar = document.getElementById('queue-progress-bar');
 
-/** @type {File[]} */
-let queuedFiles = [];
+/** Each entry: {id, file, state, problem, duration, result, el} */
+let queue = [];
+let queueSeq = 0;
+let queueRunning = false;
+// MP3s picked in this visit, so the Lyrics tab can play them without uploading.
+window.sessionAudioFiles = new Map();
+
+function audioFileKey(name) {
+    return name.replace(/\.[^.]+$/, '').replace(/_(modified|saved)$/i, '').toLowerCase();
+}
+
+function formatFileSize(bytes) {
+    return `${(bytes / 1048576).toFixed(1)} MB`;
+}
+
+function formatClock(seconds) {
+    const total = Math.max(0, Math.round(seconds || 0));
+    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function readAudioDuration(file) {
+    return new Promise(resolve => {
+        const url = URL.createObjectURL(file);
+        const probe = new Audio();
+        const done = value => { URL.revokeObjectURL(url); resolve(value); };
+        const timer = setTimeout(() => done(null), 8000);
+        probe.preload = 'metadata';
+        probe.onloadedmetadata = () => { clearTimeout(timer); done(Number.isFinite(probe.duration) ? probe.duration : null); };
+        probe.onerror = () => { clearTimeout(timer); done(null); };
+        probe.src = url;
+    });
+}
+
+/** Upload limits that apply on the website; null on the desktop version. */
+function queueLimits() {
+    const config = window.appConfig;
+    if (!config?.cloud) return null;
+    const usage = window.lastUsage;
+    const tier = config.limits?.[usage && usage.account_type !== 'guest' ? 'registered' : 'guest'] || {};
+    return {
+        maxBytes: (config.limits?.max_file_mb || 25) * 1048576,
+        maxSeconds: usage?.max_audio_seconds || (tier.max_minutes || 10) * 60,
+        remaining: usage ? usage.remaining : null,
+    };
+}
+
+function checkQueueItem(item) {
+    const limits = queueLimits();
+    item.problem = null;
+    if (!limits) return;
+    if (item.file.size > limits.maxBytes) {
+        item.problem = ['Too large', `${formatFileSize(item.file.size)} · the maximum is ${formatFileSize(limits.maxBytes)}`];
+    } else if (item.duration && item.duration > limits.maxSeconds + 1) {
+        item.problem = ['Too long', `${formatClock(item.duration)} · the maximum is ${formatClock(limits.maxSeconds)}`];
+    }
+}
 
 dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('dragover'); });
 dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
@@ -48,35 +145,123 @@ fileInput.addEventListener('change', e => addFiles([...e.target.files]));
 
 function addFiles(files) {
     const mp3s = files.filter(f => f.name.toLowerCase().endsWith('.mp3'));
-    if (!mp3s.length) { alert('Please select MP3 files.'); return; }
+    fileInput.value = '';
+    if (!mp3s.length) { toast('Please choose MP3 files.', 'error'); return; }
 
-    mp3s.forEach(f => {
-        if (queuedFiles.find(q => q.name === f.name)) return; // skip duplicates
-        queuedFiles.push(f);
-        renderQueueItem(f, queuedFiles.length - 1);
+    mp3s.forEach(file => {
+        if (queue.find(q => q.file.name === file.name && q.file.size === file.size)) return; // skip duplicates
+        const item = { id: ++queueSeq, file, state: 'waiting', problem: null, duration: null, result: null, el: null };
+        queue.push(item);
+        window.sessionAudioFiles.set(audioFileKey(file.name), file);
+        renderQueueItem(item);
+        readAudioDuration(file).then(duration => {
+            item.duration = duration;
+            refreshQueueItem(item);
+            updateQueueSummary();
+        });
     });
 
     queueCard.style.display = 'block';
-    fileInput.value = '';
+    updateQueueSummary();
 }
 
-function renderQueueItem(file, index) {
-    const div = document.createElement('div');
-    div.className = 'queue-item';
-    div.id = `qi-${index}`;
-    div.innerHTML = `
-        <span class="queue-item-icon">🎵</span>
-        <span class="queue-item-name" title="${file.name}">${file.name}</span>
-        <span class="status-badge status-waiting" id="qi-status-${index}">Waiting</span>
-    `;
-    fileQueue.appendChild(div);
+function renderQueueItem(item) {
+    const row = document.createElement('div');
+    row.className = 'queue-item';
+    const icon = document.createElement('span');
+    icon.className = 'queue-item-icon';
+    icon.textContent = '🎵';
+    const text = document.createElement('div');
+    text.className = 'queue-item-text';
+    const name = document.createElement('span');
+    name.className = 'queue-item-name';
+    name.textContent = item.file.name;
+    name.title = item.file.name;
+    const note = document.createElement('span');
+    note.className = 'queue-item-note';
+    text.append(name, note);
+    const badge = document.createElement('span');
+    badge.className = 'status-badge';
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'btn btn-primary queue-open-btn';
+    open.textContent = 'Open';
+    open.hidden = true;
+    open.addEventListener('click', () => openQueueResult(item));
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'btn btn-ghost icon-btn queue-remove-btn';
+    remove.textContent = '✕';
+    remove.title = 'Remove from the queue';
+    remove.setAttribute('aria-label', `Remove ${item.file.name}`);
+    remove.addEventListener('click', () => removeQueueItem(item));
+    row.append(icon, text, badge, open, remove);
+    item.el = { row, note, badge, open, remove };
+    fileQueue.appendChild(row);
+    refreshQueueItem(item);
 }
 
-function setFileStatus(index, cls, text) {
-    const el = document.getElementById(`qi-status-${index}`);
-    if (!el) return;
-    el.className = `status-badge ${cls}`;
-    el.textContent = text;
+function refreshQueueItem(item, message) {
+    if (!item.el) return;
+    if (item.state === 'waiting') checkQueueItem(item);
+    const details = [formatFileSize(item.file.size)];
+    if (item.duration) details.push(formatClock(item.duration));
+    let badge = 'Waiting', cls = 'status-waiting', note = details.join(' · '), bad = false;
+    if (item.state === 'waiting' && item.problem) {
+        [badge, note] = item.problem; cls = 'status-error'; bad = true;
+    } else if (item.state === 'running') {
+        badge = 'Transcribing…'; cls = 'status-running';
+    } else if (item.state === 'done') {
+        badge = 'Done'; cls = 'status-done'; note = message || item.el.note.textContent;
+    } else if (item.state === 'error') {
+        badge = 'Error'; cls = 'status-error'; note = message || item.el.note.textContent; bad = true;
+    } else if (item.state === 'skipped') {
+        badge = 'Skipped'; cls = 'status-waiting'; note = message || item.el.note.textContent;
+    }
+    item.el.badge.className = `status-badge ${cls}`;
+    item.el.badge.textContent = badge;
+    item.el.note.textContent = note;
+    item.el.note.classList.toggle('is-error', bad);
+    item.el.open.hidden = item.state !== 'done';
+    item.el.remove.disabled = item.state === 'running';
+}
+
+function isQueueItemReady(item) {
+    return !item.problem && (item.state === 'waiting' || item.state === 'error' || item.state === 'skipped');
+}
+
+function updateQueueSummary(running) {
+    if (!queueSummary) return;
+    const ready = queue.filter(isQueueItemReady).length;
+    const limits = queueLimits();
+    transcribeBtn.disabled = queueRunning || !ready;
+    if (running) { queueSummary.textContent = running; return; }
+    const parts = [`${queue.length} file${queue.length === 1 ? '' : 's'}`];
+    const blocked = queue.filter(item => item.state === 'waiting' && item.problem).length;
+    if (blocked) parts.push(`${blocked} cannot be uploaded`);
+    if (limits && limits.remaining !== null) {
+        parts.push(`${limits.remaining} transcription${limits.remaining === 1 ? '' : 's'} left today`);
+        if (ready > limits.remaining) {
+            parts.push(limits.remaining
+                ? `only the first ${limits.remaining} will run today`
+                : 'nothing more can run until the daily reset');
+        }
+    }
+    queueSummary.textContent = parts.join(' · ');
+}
+
+function removeQueueItem(item) {
+    if (item.state === 'running') return;
+    queue = queue.filter(other => other !== item);
+    item.el.row.remove();
+    if (!queue.length) queueCard.style.display = 'none';
+    updateQueueSummary();
+}
+
+function openQueueResult(item) {
+    if (!item.result) return;
+    switchTab('lyrics');
+    window.lyricsStudio.open(item.result.id || item.result.filename);
 }
 
 let usageRequest = null;
@@ -99,6 +284,7 @@ function formatResetCountdown(resetAt) {
 }
 
 function renderUsage(data) {
+    window.lastUsage = data;
     const usedPercent = data.limit ? Math.min(100, Math.round(data.used / data.limit * 100)) : 0;
     document.getElementById('usage-account-label').textContent = data.account_type === 'guest'
         ? 'Guest allowance · private to this browser session'
@@ -147,6 +333,7 @@ async function loadUsage() {
             const data = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(data.detail || 'Usage information is unavailable.');
             renderUsage(data);
+            if (typeof updateQueueSummary === 'function') { queue.forEach(item => refreshQueueItem(item)); updateQueueSummary(); }
         } catch (problem) {
             document.getElementById('usage-loading').hidden = true;
             error.textContent = problem.message;
@@ -166,12 +353,14 @@ function applyModeUi() {
     const cloud = Boolean(window.appConfig?.cloud);
     document.querySelectorAll('.tag-upload-button, .tag-upload-hint, #tags-download-btn')
         .forEach(element => { element.hidden = !cloud; });
-    document.querySelectorAll('.tester-mp3-library').forEach(element => { element.hidden = cloud; });
+    const hint = document.getElementById('queue-hint');
+    if (hint && cloud) hint.textContent += ' Files are saved privately to your account; download important ones as a backup.';
 }
 if (window.authReady) window.authReady.then(() => { applyModeUi(); loadUsage(); });
 
 function clearQueue() {
-    queuedFiles = [];
+    if (queueRunning) return;
+    queue = [];
     fileQueue.innerHTML = '';
     queueCard.style.display = 'none';
 }
@@ -180,358 +369,68 @@ function clearQueue() {
 // Tab 1 ...Transcription loop
 // ---------------------------------------------------------------------------
 async function transcribeAll() {
-    if (!queuedFiles.length) return;
+    if (queueRunning) return;
+    const todo = queue.filter(isQueueItemReady);
+    if (!todo.length) return;
 
+    queueRunning = true;
     transcribeBtn.disabled = true;
     document.getElementById('clear-queue-btn').disabled = true;
+    queueProgress.hidden = false;
+    let finished = 0;
+    let stopReason = '';
 
-    for (let i = 0; i < queuedFiles.length; i++) {
-        const file = queuedFiles[i];
-        setFileStatus(i, 'status-running', 'Transcribing...');
+    for (const item of todo) {
+        if (!queue.includes(item)) { finished++; continue; }   // removed while waiting
+        if (stopReason) {
+            item.state = 'skipped';
+            refreshQueueItem(item, stopReason);
+            finished++;
+            continue;
+        }
+        item.state = 'running';
+        refreshQueueItem(item);
+        updateQueueSummary(`Transcribing ${finished + 1} of ${todo.length}…`);
+        queueProgressBar.style.width = `${Math.round(finished / todo.length * 100)}%`;
 
         try {
             const formData = new FormData();
-            formData.append('audio_file', file);
+            formData.append('audio_file', item.file);
 
             const res = await fetch('/transcribe', { method: 'POST', body: formData });
             if (!res.ok) {
                 const err = await res.json().catch(() => ({ detail: 'Unknown error' }));
                 throw new Error(err.detail || 'Server error');
             }
-            const data = await res.json();
-            setFileStatus(i, 'status-done', `Saved ...(${data.lines_count} lines)`);
-            loadUsage();
+            item.result = await res.json();
+            item.state = 'done';
+            refreshQueueItem(item, `Saved as ${item.result.filename} · ${item.result.lines_count} lines`);
         } catch (err) {
             console.error(err);
-            setFileStatus(i, 'status-error', `Error: ${err.message}`);
+            item.state = 'error';
+            refreshQueueItem(item, err.message);
+            // No point sending the rest once today's allowance is used up.
+            if (/limit reached/i.test(err.message)) stopReason = 'Not sent: today’s limit was reached.';
         }
+        finished++;
+        queueProgressBar.style.width = `${Math.round(finished / todo.length * 100)}%`;
     }
 
-    transcribeBtn.disabled = false;
+    queueRunning = false;
     document.getElementById('clear-queue-btn').disabled = false;
-    loadUsage();
-}
-
-// ---------------------------------------------------------------------------
-// Tab 2 ...LRC file list
-// ---------------------------------------------------------------------------
-const lrcListEl = document.getElementById('lrc-list');
-let selectedLrcFile = null;
-
-async function loadLrcList() {
-    lrcListEl.innerHTML = '<p class="empty-state">Loading</p>';
-    try {
-        const res = await fetch('/list_lrc');
-        const data = await res.json();
-        renderLrcList(data.records || data.files || []);
-    } catch (e) {
-        lrcListEl.innerHTML = '<p class="empty-state" style="color:var(--red)">Failed to load files.</p>';
-    }
-}
-
-// All loaded file names (for search/filter)
-/** @type {(string|{id:string,filename:string})[]} */
-let allLrcFiles = [];
-
-const fileCountBadge = document.getElementById('file-count-badge');
-const lrcSearchInput = document.getElementById('lrc-search');
-
-function renderLrcList(files) {
-    allLrcFiles = files;
-    lrcListEl.innerHTML = '';
-    lrcSearchInput.value = '';
-
-    if (!files.length) {
-        fileCountBadge.style.display = 'none';
-        lrcListEl.innerHTML = '<p class="empty-state">No LRC files found.<br>Transcribe some MP3s first.</p>';
-        return;
-    }
-
-    fileCountBadge.textContent = `${files.length} file${files.length !== 1 ? 's' : ''}`;
-    fileCountBadge.style.display = '';
-
-    files.forEach((file, idx) => {
-        lrcListEl.appendChild(makeLrcBtn(file, idx + 1));
-    });
-}
-
-function makeLrcBtn(file, num) {
-    const name = typeof file === 'string' ? file : file.filename;
-    const id = typeof file === 'string' ? file : file.id;
-    const btn = document.createElement('button');
-    btn.className = 'lrc-file-btn';
-    btn.dataset.filename = name;
-    btn.dataset.recordId = id;
-    btn.title = name;
-    btn.innerHTML = `<span class="lrc-file-num">${num}</span><span class="lrc-file-name">${escHtml(name)}</span>`;
-    btn.onclick = () => openLrc(id, btn, name);
-    return btn;
-}
-
-function filterLrcList(query) {
-    const q = query.trim().toLowerCase();
-
-    // Remove old no-results notice
-    const noRes = lrcListEl.querySelector('.lrc-no-results');
-    if (noRes) noRes.remove();
-
-    let visible = 0;
-    lrcListEl.querySelectorAll('.lrc-file-btn').forEach(btn => {
-        const match = !q || btn.dataset.filename.toLowerCase().includes(q);
-        btn.style.display = match ? '' : 'none';
-        if (match) visible++;
-    });
-
-    // Update badge to show filtered / total
-    if (allLrcFiles.length) {
-        fileCountBadge.textContent = q
-            ? `${visible} / ${allLrcFiles.length} file${allLrcFiles.length !== 1 ? 's' : ''}`
-            : `${allLrcFiles.length} file${allLrcFiles.length !== 1 ? 's' : ''}`;
-    }
-
-    if (visible === 0 && allLrcFiles.length > 0) {
-        const msg = document.createElement('p');
-        msg.className = 'lrc-no-results';
-        msg.textContent = 'No files match.';
-        lrcListEl.appendChild(msg);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Tab 2 ...Open & display an LRC file
-// ---------------------------------------------------------------------------
-const editorEmpty = document.getElementById('editor-empty');
-const editorContent = document.getElementById('editor-content');
-const editorFilename = document.getElementById('editor-filename');
-const timestampsPanel = document.getElementById('timestamps-panel');
-const lyricsEditor = document.getElementById('lyrics-editor');
-const lineCountHint = document.getElementById('line-count-hint');
-const saveBtn = document.getElementById('save-btn');
-const autoAlignBox = document.getElementById('auto-align-box');
-const referenceLyrics = document.getElementById('reference-lyrics');
-const alignmentReview = document.getElementById('alignment-review');
-const alignmentReviewRows = document.getElementById('alignment-review-rows');
-const alignmentSummary = document.getElementById('alignment-summary');
-const generateReviewBtn = document.getElementById('generate-review-btn');
-
-/** @type {{timestamp_str:string, text:string}[]} */
-let currentLines = [];
-
-function revealMobileWorkspace(element) {
-    if (!element || !window.matchMedia('(max-width: 800px)').matches) return;
-    window.requestAnimationFrame(() => {
-        element.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    });
-}
-
-async function openLrc(filename, btnEl, displayName = filename) {
-    // Highlight selected
-    document.querySelectorAll('.lrc-file-btn').forEach(b => b.classList.remove('selected'));
-    btnEl.classList.add('selected');
-    selectedLrcFile = filename;
-
-    editorEmpty.style.display = 'none';
-    editorContent.style.display = 'flex';
-    editorFilename.textContent = displayName;
-    timestampsPanel.innerHTML = '<span style="color:var(--text-muted);font-size:0.85rem">Loading</span>';
-    lyricsEditor.value = '';
-    saveBtn.disabled = true;
-    closeAlignmentReview();
-    autoAlignBox.style.display = 'none';
-    referenceLyrics.value = '';
-
-    try {
-        const res = await fetch(`/get_lrc/${encodeURIComponent(filename)}`);
-        if (!res.ok) throw new Error('Could not load file.');
-        const data = await res.json();
-        currentLines = data.lines;
-        renderTimestampsPanel(currentLines);
-        lyricsEditor.value = currentLines.map(l => l.text).join('\n');
-        updateLineCount();
-        saveBtn.disabled = false;
-        revealMobileWorkspace(document.getElementById('editor-main'));
-    } catch (e) {
-        timestampsPanel.innerHTML = `<span style="color:var(--red)">${e.message}</span>`;
-    }
-}
-
-function renderTimestampsPanel(lines) {
-    timestampsPanel.innerHTML = '';
-    lines.forEach(({ timestamp_str, text }) => {
-        const row = document.createElement('div');
-        row.className = 'ts-row';
-        row.innerHTML = `<span class="ts-stamp">${timestamp_str}</span><span class="ts-text">${escHtml(text)}</span>`;
-        timestampsPanel.appendChild(row);
-    });
-}
-
-// Keep timestamp panel and textarea scrolled in sync
-lyricsEditor.addEventListener('scroll', () => {
-    const ratio = lyricsEditor.scrollTop / (lyricsEditor.scrollHeight - lyricsEditor.clientHeight || 1);
-    timestampsPanel.scrollTop = ratio * (timestampsPanel.scrollHeight - timestampsPanel.clientHeight);
-});
-
-lyricsEditor.addEventListener('input', updateLineCount);
-
-function updateLineCount() {
-    const entered = lyricsEditor.value.split('\n').length;
-    const expected = currentLines.length;
-    lineCountHint.textContent = `${entered} / ${expected} lines`;
-    lineCountHint.className = 'line-count-hint' + (entered !== expected ? ' mismatch' : '');
-    saveBtn.disabled = (entered !== expected);
-}
-
-function toggleAutoAlign(force) {
-    const show = typeof force === 'boolean' ? force : autoAlignBox.style.display === 'none';
-    autoAlignBox.style.display = show ? 'grid' : 'none';
-    if (show) referenceLyrics.focus();
-}
-
-async function generateAlignmentReview() {
-    if (!selectedLrcFile || !referenceLyrics.value.trim()) {
-        alert('Paste the completed lyrics first.');
-        return;
-    }
-    generateReviewBtn.disabled = true;
-    generateReviewBtn.textContent = 'Aligning...';
-    try {
-        const formData = new FormData();
-        formData.append('filename', selectedLrcFile);
-        formData.append('reference_lyrics', referenceLyrics.value);
-        const res = await fetch('/align_lyrics', { method: 'POST', body: formData });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'Alignment failed.');
-
-        alignmentSummary.textContent = `Overall match: ${data.overall_confidence}% - ${data.lines.length} timestamps preserved`;
-        alignmentReviewRows.innerHTML = '';
-        data.lines.forEach((line, index) => {
-            const level = line.confidence >= 70 ? 'high' : line.confidence >= 40 ? 'medium' : 'low';
-            const row = document.createElement('div');
-            row.className = `review-row confidence-${level}`;
-            row.innerHTML = `
-                <div class="review-meta"><span>${escHtml(line.timestamp_str)}</span><span class="confidence-pill">${line.confidence}%</span></div>
-                <div class="review-original">${escHtml(line.original)}</div>
-                <textarea class="review-proposed" data-review-index="${index}" spellcheck="false">${escHtml(line.proposed)}</textarea>`;
-            alignmentReviewRows.appendChild(row);
-        });
-        alignmentReview.style.display = 'block';
-        alignmentReview.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } catch (e) {
-        alert(e.message);
-    } finally {
-        generateReviewBtn.disabled = false;
-        generateReviewBtn.textContent = 'Compare & Review';
-    }
-}
-
-function closeAlignmentReview() {
-    alignmentReview.style.display = 'none';
-    alignmentReviewRows.innerHTML = '';
-}
-
-function applyAlignmentReview() {
-    const proposals = [...alignmentReviewRows.querySelectorAll('.review-proposed')]
-        .map(input => input.value.replace(/\r?\n/g, ' ').trim());
-    if (proposals.length !== currentLines.length) {
-        alert('The review no longer matches this LRC. Generate it again.');
-        return;
-    }
-    lyricsEditor.value = proposals.join('\n');
-    updateLineCount();
-    closeAlignmentReview();
-    autoAlignBox.style.display = 'none';
-    lyricsEditor.scrollIntoView({ behavior: 'smooth', block: 'center' });
-}
-
-// ---------------------------------------------------------------------------
-// Tab 2 ...Save modified
-// ---------------------------------------------------------------------------
-async function saveModified() {
-    if (!selectedLrcFile) return;
-
-    const correctedLyrics = lyricsEditor.value;
-    const enteredLines = correctedLyrics.split('\n').length;
-    if (enteredLines !== currentLines.length) {
-        alert(`Line count mismatch!\nExpected ${currentLines.length} lines, got ${enteredLines}.`);
-        return;
-    }
-
-    saveBtn.disabled = true;
-    saveBtn.textContent = '💾 Saving...';
-
-    try {
-        const formData = new FormData();
-        formData.append('filename', selectedLrcFile);
-        formData.append('corrected_lyrics', correctedLyrics);
-
-        const res = await fetch('/save_modified', { method: 'POST', body: formData });
-        if (!res.ok) {
-            const err = await res.json().catch(() => ({ detail: 'Unknown error' }));
-            throw new Error(err.detail || 'Server error');
-        }
-        const data = await res.json();
-
-        // Reset editor state
-        selectedLrcFile = null;
-        currentLines = [];
-        editorContent.style.display = 'none';
-        editorEmpty.style.display = 'flex';
-
-        // Refresh the list (modified file won't appear)
-        await loadLrcList();
-
-        alert(`✓ Saved as: ${data.saved_as}`);
-    } catch (e) {
-        alert(`Save failed: ${e.message}`);
-    } finally {
-        saveBtn.disabled = false;
-        saveBtn.textContent = '💾 Save as Modified';
-    }
-}
-
-async function downloadSelectedLrc() {
-    if (!selectedLrcFile) return;
-    const button = document.getElementById('download-btn');
-    button.disabled = true;
-    try {
-        const res = await fetch(`/api/lrc/${encodeURIComponent(selectedLrcFile)}/download`);
-        if (!res.ok) {
-            const error = await res.json().catch(() => ({}));
-            throw new Error(error.detail || `Download failed (${res.status}).`);
-        }
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = editorFilename.textContent || 'lyrics.lrc';
-        link.hidden = true;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (error) {
-        alert(`Download failed: ${error.message}`);
-    } finally {
-        button.disabled = false;
-    }
-}
-
-async function deleteSelectedLrc() {
-    if (!selectedLrcFile || !confirm(`Delete ${editorFilename.textContent}?`)) return;
-    const res = await fetch(`/api/lrc/${encodeURIComponent(selectedLrcFile)}`, { method: 'DELETE' });
-    if (!res.ok) return alert('Delete failed.');
-    selectedLrcFile = null;
-    currentLines = [];
-    editorContent.style.display = 'none';
-    editorEmpty.style.display = 'flex';
-    await loadLrcList();
+    queueProgress.hidden = true;
+    queueProgressBar.style.width = '0%';
+    await loadUsage();
+    updateQueueSummary();
+    const done = todo.filter(item => item.state === 'done').length;
+    toast(`${done} of ${todo.length} file${todo.length === 1 ? '' : 's'} transcribed.`, done === todo.length ? 'success' : 'info');
 }
 
 // ---------------------------------------------------------------------------
 // Utility
 // ---------------------------------------------------------------------------
 function escHtml(str) {
-    return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 // ---------------------------------------------------------------------------
@@ -570,504 +469,6 @@ function escHtml(str) {
         document.addEventListener('mouseup', onUp);
     });
 })();
-
-// ===========================================================================
-// Tab 3 ...Sync Tester
-// ===========================================================================
-
-// DOM refs
-const testerLrcSelect = document.getElementById('tester-lrc-select');
-const customLrcInput = document.getElementById('custom-lrc-input');
-const customLrcName = document.getElementById('custom-lrc-name');
-const customLrcLabel = document.getElementById('custom-lrc-label');
-const testerMp3Select = document.getElementById('tester-mp3-select');
-const testerMp3Input = document.getElementById('tester-mp3-input');
-const testerMp3Name = document.getElementById('tester-mp3-name');
-const mp3Label = document.getElementById('mp3-label');
-const testerLoadBtn = document.getElementById('tester-load-btn');
-const testerStatus = document.getElementById('tester-status');
-const testerEmpty = document.getElementById('tester-empty');
-const testerPlayerContent = document.getElementById('tester-player-content');
-const testerAudio = document.getElementById('tester-audio');
-const testerLyricsWrap = document.getElementById('tester-lyrics-wrap');
-const testerSongTitle = document.getElementById('tester-song-title');
-const testerSongLrc = document.getElementById('tester-song-lrc');
-const testerLineBadge = document.getElementById('tester-line-badge');
-const globalOffsetVal = document.getElementById('global-offset-val');
-const tapModeBtn = document.getElementById('tap-mode-btn');
-const tapModeHint = document.getElementById('tap-mode-hint');
-const testerSaveLrcBtn = document.getElementById('tester-save-lrc-btn');
-
-/** @type {{timestamp_str:string, seconds:number, originalSeconds:number, text:string}[]} */
-let testerLines = [];
-let testerActiveIdx = -1;
-/** @type {File|null} */
-let testerMp3File = null;
-/** @type {File|null} */
-let testerCustomLrcFile = null;
-
-let globalOffset = 0.0;
-let tapMode = false;
-let tapTargetIdx = -1;
-// Cloud record written by the last save, so saving again updates it instead
-// of adding another copy to the library.
-let testerSavedRecordId = null;
-
-// ---------------------------------------------------------------------------
-// Load list of _modified LRC files into the select dropdown
-// ---------------------------------------------------------------------------
-async function loadTesterLrcList() {
-    try {
-        const [modifiedRes, originalRes] = await Promise.all([
-            fetch('/list_modified_lrc'), fetch('/list_lrc')
-        ]);
-        const listOf = async res => {
-            if (!res.ok) return [];
-            const data = await res.json();
-            return data.records || data.files || [];
-        };
-        const groups = [
-            ['Corrected lyrics', 'modified', await listOf(modifiedRes)],
-            ['Other LRC files', 'original', await listOf(originalRes)]
-        ];
-
-        testerLrcSelect.innerHTML = '<option value="">\u2014 select a file \u2014</option>';
-        let total = 0;
-        groups.forEach(([label, kind, files]) => {
-            if (!files.length) return;
-            const group = document.createElement('optgroup');
-            group.label = label;
-            files.forEach(file => {
-                const opt = document.createElement('option');
-                opt.value = typeof file === 'string' ? file : file.id;
-                opt.textContent = typeof file === 'string' ? file : file.filename;
-                opt.dataset.kind = kind;
-                group.appendChild(opt);
-                total++;
-            });
-            testerLrcSelect.appendChild(group);
-        });
-
-        if (!total) {
-            const opt = document.createElement('option');
-            opt.disabled = true;
-            opt.textContent = 'No LRC files found';
-            testerLrcSelect.appendChild(opt);
-        }
-    } catch (e) {
-        console.error('Failed to load modified LRC list:', e);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// File pick handlers
-// ---------------------------------------------------------------------------
-function onCustomLrcPicked(input) {
-    const file = input.files[0];
-    if (!file) return;
-    testerCustomLrcFile = file;
-    customLrcName.textContent = file.name;
-    customLrcLabel.classList.add('has-file');
-    // Clear the dropdown selection since custom file takes priority
-    testerLrcSelect.value = '';
-}
-
-async function loadTesterMp3List() {
-    try {
-        const res = await fetch('/list_mp3');
-        const data = await res.json();
-        const files = data.files || [];
-
-        // Clear existing options (keep placeholder)
-        testerMp3Select.innerHTML = '<option value="">...select a file </option>';
-        files.forEach(name => {
-            const opt = document.createElement('option');
-            opt.value = name;
-            opt.textContent = name;
-            testerMp3Select.appendChild(opt);
-        });
-
-        if (!files.length) {
-            const opt = document.createElement('option');
-            opt.disabled = true;
-            opt.textContent = 'No MP3 files found';
-            testerMp3Select.appendChild(opt);
-        }
-    } catch (e) {
-        console.error('Failed to load MP3 list:', e);
-    }
-}
-
-function onMp3Picked(input) {
-    const file = input.files[0];
-    if (!file) return;
-    testerMp3File = file;
-    testerMp3Name.textContent = file.name;
-    mp3Label.classList.add('has-file');
-    // Clear the dropdown selection since custom file takes priority
-    testerMp3Select.value = '';
-}
-
-// ---------------------------------------------------------------------------
-// LRC parser: "  [mm:ss.xx] text" ...[{timestamp_str, seconds, text}]
-// ---------------------------------------------------------------------------
-// "[mm:ss]", "[mm:ss.xx]" or "[mm:ss.xxx]" -> seconds
-function lrcTimestampToSeconds(timestamp) {
-    const m = String(timestamp).match(/\[(\d+):(\d+)(?:[.:](\d+))?\]/);
-    if (!m) return 0;
-    return parseInt(m[1], 10) * 60 + parseInt(m[2], 10) + (m[3] ? parseFloat(`0.${m[3]}`) : 0);
-}
-
-function parseLrcText(content) {
-    const result = [];
-    const re = /(\[\d+:\d+(?:[.:]\d+)?\])(.*)/;
-    content.split('\n').forEach(line => {
-        const m = line.match(re);
-        if (!m) return;
-        const tsStr = m[1];  // e.g. "[01:23.45]"
-        const text = m[2].trim();
-        const seconds = lrcTimestampToSeconds(tsStr);
-        result.push({ timestamp_str: tsStr, seconds, originalSeconds: seconds, text });
-    });
-    return result;
-}
-
-// ---------------------------------------------------------------------------
-// Render lyric lines into the display
-// ---------------------------------------------------------------------------
-function renderTesterLyrics(lines) {
-    testerLyricsWrap.innerHTML = '';
-    testerActiveIdx = -1;
-
-    lines.forEach((line, i) => {
-        const div = document.createElement('div');
-        div.className = 'lyric-line' + (tapMode ? ' interactive' : '');
-        div.dataset.idx = i;
-        div.innerHTML = `<span class="lyric-ts">${escHtml(line.timestamp_str)}</span><span class="lyric-text">${escHtml(line.text) || '<em style="opacity:0.4"></em>'}</span>`;
-        if (tapMode) {
-            div.onclick = () => setTapTarget(i);
-        }
-        testerLyricsWrap.appendChild(div);
-    });
-}
-
-// ---------------------------------------------------------------------------
-// Main: Load & Play
-// ---------------------------------------------------------------------------
-async function loadTesterFiles() {
-    setTesterStatus('', '');
-
-    // Validate MP3
-    const useDropdownMp3 = !testerMp3File && testerMp3Select.value;
-    if (!testerMp3File && !useDropdownMp3) {
-        setTesterStatus('Please select or upload an MP3 file.', 'error');
-        return;
-    }
-
-    // Determine LRC source: custom file takes priority over dropdown
-    const useCustomLrc = !!testerCustomLrcFile;
-    const useDropdownLrc = !useCustomLrc && testerLrcSelect.value;
-
-    if (!useCustomLrc && !useDropdownLrc) {
-        setTesterStatus('Please select or upload an LRC file.', 'error');
-        return;
-    }
-
-    testerLoadBtn.disabled = true;
-    
-    let audioSrc = '';
-
-    try {
-        // 1 ...Setup Audio Stream (Upload custom MP3, or use local server endpoint)
-        if (testerMp3File) {
-            setTesterStatus('Uploading MP3...', '');
-            const formData = new FormData();
-            formData.append('audio_file', testerMp3File);
-            const uploadRes = await fetch('/upload_audio', { method: 'POST', body: formData });
-            if (!uploadRes.ok) {
-                const err = await uploadRes.json().catch(() => ({ detail: 'Upload failed' }));
-                throw new Error(err.detail);
-            }
-            const { token } = await uploadRes.json();
-            audioSrc = `/stream_audio/${token}`;
-        } else {
-            // Using dropdown string directly
-            audioSrc = `/stream_local_audio/${encodeURIComponent(testerMp3Select.value)}`;
-        }
-
-        // 2 ...Load LRC lines
-        setTesterStatus('Loading LRC...', '');
-        let lines;
-        if (useCustomLrc) {
-            // Read from local File object
-            const text = await testerCustomLrcFile.text();
-            lines = parseLrcText(text);
-        } else {
-            // Fetch parsed lines from backend
-            const kind = testerLrcSelect.selectedOptions[0]?.dataset.kind;
-            const endpoint = kind === 'original' ? 'get_lrc' : 'get_modified_lrc';
-            const lrcRes = await fetch(`/${endpoint}/${encodeURIComponent(testerLrcSelect.value)}`);
-            if (!lrcRes.ok) throw new Error('Failed to load LRC from server.');
-            const lrcData = await lrcRes.json();
-            lines = lrcData.lines.map(l => {
-                const seconds = l.seconds ?? lrcTimestampToSeconds(l.timestamp_str);
-                return { ...l, seconds, originalSeconds: seconds };
-            });
-        }
-
-        if (!lines || !lines.length) {
-            throw new Error('LRC file has no timestamp lines.');
-        }
-
-        testerLines = lines;
-        testerSavedRecordId = null;
-        globalOffset = 0.0;
-        updateGlobalOffsetDisplay();
-        if (tapMode) setTapTarget(0);
-
-        // 3 ...Build display
-        const mp3Name = testerMp3File ? testerMp3File.name : testerMp3Select.value;
-        const lrcName = useCustomLrc
-            ? testerCustomLrcFile.name
-            : (testerLrcSelect.selectedOptions[0]?.textContent || testerLrcSelect.value);
-
-        testerSongTitle.textContent = mp3Name.replace(/\.mp3$/i, '');
-        testerSongLrc.textContent = lrcName;
-        testerLineBadge.textContent = `Line .../ ${lines.length}`;
-
-        renderTesterLyrics(lines);
-
-        // 4 ...Wire audio
-        testerAudio.src = audioSrc;
-        testerAudio.load();
-
-        // Show player
-        testerEmpty.style.display = 'none';
-        testerPlayerContent.style.display = 'flex';
-        revealMobileWorkspace(document.getElementById('tester-player-card'));
-
-        setTesterStatus(`✓ Loaded ${lines.length} lyric lines. Press play!`, 'success');
-    } catch (e) {
-        setTesterStatus(`Error: ${e.message}`, 'error');
-    } finally {
-        testerLoadBtn.disabled = false;
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Audio timeupdate ...sync highlight
-// ---------------------------------------------------------------------------
-testerAudio.addEventListener('timeupdate', onTesterTimeUpdate);
-
-function onTesterTimeUpdate() {
-    if (!testerLines.length) return;
-    const t = testerAudio.currentTime;
-
-    // Binary search for the last line whose timestamp <= current time
-    let lo = 0, hi = testerLines.length - 1, found = -1;
-    while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        if (testerLines[mid].seconds <= t) {
-            found = mid;
-            lo = mid + 1;
-        } else {
-            hi = mid - 1;
-        }
-    }
-
-    if (found === testerActiveIdx) return; // no change
-
-    testerActiveIdx = found;
-
-    // Update all line classes
-    const allLines = testerLyricsWrap.querySelectorAll('.lyric-line');
-    allLines.forEach((el, i) => {
-        el.classList.remove('active', 'past');
-        if (i < found) el.classList.add('past');
-        else if (i === found) el.classList.add('active');
-    });
-
-    // Update badge
-    if (found >= 0) {
-        testerLineBadge.textContent = `Line ${found + 1} / ${testerLines.length}`;
-    }
-
-    // Scroll active line into center of the lyrics window
-    if (found >= 0) {
-        const activeLine = allLines[found];
-        if (activeLine) {
-            const wrapRect = testerLyricsWrap.getBoundingClientRect();
-            const lineRect = activeLine.getBoundingClientRect();
-            const offset = lineRect.top - wrapRect.top - wrapRect.height / 2 + lineRect.height / 2;
-            testerLyricsWrap.scrollTop += offset;
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Utility: set status text
-// ---------------------------------------------------------------------------
-function setTesterStatus(msg, type) {
-    testerStatus.textContent = msg;
-    testerStatus.className = 'tester-status' + (type ? ` ${type}` : '');
-}
-
-// ---------------------------------------------------------------------------
-// Tools: Global Offset
-// ---------------------------------------------------------------------------
-function secondsToLrcTimestamp(sec) {
-    if (sec < 0) sec = 0;
-    // Round once, in whole centiseconds, so 1.9 s never prints as 01.89.
-    const totalCs = Math.round(sec * 100);
-    const minutes = Math.floor(totalCs / 6000);
-    const rest = totalCs % 6000;
-    const pad = value => String(value).padStart(2, '0');
-    return `[${pad(minutes)}:${pad(Math.floor(rest / 100))}.${pad(rest % 100)}]`;
-}
-
-function updateGlobalOffsetDisplay() {
-    globalOffsetVal.textContent = (globalOffset > 0 ? '+' : '') + globalOffset.toFixed(1) + 's';
-}
-
-function adjustGlobalOffset(delta) {
-    if (!testerLines.length) return;
-    
-    globalOffset += delta;
-    updateGlobalOffsetDisplay();
-
-    testerLines.forEach(line => {
-        let newSec = line.originalSeconds + globalOffset;
-        if (newSec < 0) newSec = 0;
-        line.seconds = newSec;
-        line.timestamp_str = secondsToLrcTimestamp(newSec);
-    });
-
-    renderTesterLyrics(testerLines);
-    if (tapMode && tapTargetIdx >= 0) {
-        setTapTarget(tapTargetIdx);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Tools: Tap to Stamp
-// ---------------------------------------------------------------------------
-function toggleTapMode() {
-    tapMode = !tapMode;
-    tapModeHint.style.display = tapMode ? 'inline' : 'none';
-    tapModeBtn.innerHTML = tapMode ? '<span class="btn-icon">🎯</span> On' : '<span class="btn-icon">🎯</span> Off';
-    tapModeBtn.className = tapMode ? 'btn btn-primary' : 'btn btn-ghost';
-    
-    // Re-render to add/remove 'interactive' class and click listeners
-    if (testerLines.length) {
-        renderTesterLyrics(testerLines);
-        if (tapMode) {
-            setTapTarget(0); // target first line by default
-        } else {
-            tapTargetIdx = -1;
-        }
-    }
-}
-
-function setTapTarget(idx) {
-    if (!tapMode || idx < 0 || idx >= testerLines.length) return;
-    tapTargetIdx = idx;
-    
-    const allLines = testerLyricsWrap.querySelectorAll('.lyric-line');
-    allLines.forEach((el, i) => {
-        if (i === tapTargetIdx) {
-            el.classList.add('target');
-            // Scroll target into view if needed
-            const wrapRect = testerLyricsWrap.getBoundingClientRect();
-            const lineRect = el.getBoundingClientRect();
-            if (lineRect.top < wrapRect.top || lineRect.bottom > wrapRect.bottom) {
-                el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            }
-        } else {
-            el.classList.remove('target');
-        }
-    });
-}
-
-document.addEventListener('keydown', (e) => {
-    // If in tap mode and user pressed Enter (prevent default to avoid clicking focused buttons)
-    if (tapMode && e.key === 'Enter') {
-        e.preventDefault();
-        
-        if (testerLines.length === 0 || tapTargetIdx < 0 || tapTargetIdx >= testerLines.length) return;
-        
-        const currentTime = testerAudio.currentTime;
-        const line = testerLines[tapTargetIdx];
-        
-        // Update the line's time
-        line.seconds = currentTime;
-        // Also update originalSeconds so global offset works correctly on top of this later if adjusting
-        line.originalSeconds = currentTime - globalOffset; 
-        line.timestamp_str = secondsToLrcTimestamp(currentTime);
-        
-        // Update the DOM for this specific line smoothly without full re-render
-        const lineEl = testerLyricsWrap.querySelector(`.lyric-line[data-idx="${tapTargetIdx}"]`);
-        if (lineEl) {
-            lineEl.querySelector('.lyric-ts').textContent = line.timestamp_str;
-            // flash highlight
-            lineEl.style.backgroundColor = 'rgba(66, 230, 149, 0.4)';
-            setTimeout(() => lineEl.style.backgroundColor = '', 300);
-        }
-        
-        // Move to next target
-        setTapTarget(tapTargetIdx + 1);
-    }
-});
-
-// ---------------------------------------------------------------------------
-// Tools: Save/Overwrite LRC
-// ---------------------------------------------------------------------------
-async function saveTesterLrc() {
-    if (!testerLines.length) return;
-    
-    // Combine lines into LRC content
-    const lrcContent = testerLines.map(l => `${l.timestamp_str} ${l.text}`).join('\n');
-    let filenameToSave = testerLrcSelect.value;
-    
-    if (testerCustomLrcFile) {
-        filenameToSave = testerCustomLrcFile.name;
-    }
-    if (testerSavedRecordId) {
-        filenameToSave = testerSavedRecordId;
-    }
-    
-    if (!filenameToSave) {
-        setTesterStatus('No filename available to save.', 'error');
-        return;
-    }
-
-    testerSaveLrcBtn.disabled = true;
-    testerSaveLrcBtn.textContent = '💾 Saving...';
-
-    try {
-        const formData = new FormData();
-        formData.append('filename', filenameToSave);
-        formData.append('lrc_content', lrcContent);
-
-        const res = await fetch('/save_lrc', { method: 'POST', body: formData });
-        if (!res.ok) {
-            const err = await res.json().catch(() => ({ detail: 'Save failed' }));
-            throw new Error(err.detail);
-        }
-        
-        const data = await res.json();
-        if (data.id) testerSavedRecordId = data.id;
-        setTesterStatus(`✓ Saved ${data.saved_as} successfully.`, 'success');
-    } catch (e) {
-        setTesterStatus(`Error saving: ${e.message}`, 'error');
-    } finally {
-        testerSaveLrcBtn.disabled = false;
-        testerSaveLrcBtn.textContent = '💾 Overwrite LRC';
-    }
-}
-
-// Load list when tab opens
-// (hooked into switchTab below ...see the patch in switchTab)
-
 
 // ===========================================================================
 // Tab 4 ...Tag Manager
@@ -1135,7 +536,7 @@ async function uploadTagMp3(input) {
     if (!file) return;
     if (!file.name.toLowerCase().endsWith('.mp3')) {
         input.value = '';
-        return alert('Please choose an MP3 file.');
+        return toast('Please choose an MP3 file.', 'error');
     }
     tagsMp3List.innerHTML = '<p class="empty-state">Uploading MP3...</p>';
     const formData = new FormData();
@@ -1375,7 +776,6 @@ async function renameTagFile() {
     if (!tagCurrentFile) return;
     const title = tagTitle.value.trim();
     if (!title) {
-        alert('Please fill in the Title field before renaming.');
         setTagsStatus('Title is required for rename.', 'error');
         return;
     }
@@ -1386,7 +786,7 @@ async function renameTagFile() {
     // Sanitize: remove characters illegal in Windows filenames
     newName = newName.replace(/[<>:"/\\|?*]/g, '_');
 
-    if (!confirm(`Rename file to:\n"${newName}"?`)) return;
+    if (!(await askConfirm(`Rename this file to "${newName}"?`, 'Rename'))) return;
 
     if (tagCurrentToken) {
         tagDownloadName = newName;
@@ -1421,7 +821,7 @@ async function renameTagFile() {
 
 async function downloadTaggedMp3() {
     if (!tagCurrentToken) {
-        return alert('Choose an MP3 from your device first.');
+        return toast('Choose an MP3 from your device first.', 'info');
     }
     const button = document.getElementById('tags-download-btn');
     button.disabled = true;
@@ -1442,7 +842,7 @@ async function downloadTaggedMp3() {
         link.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) {
-        alert(`Download failed: ${error.message}`);
+        toast(`Download failed: ${error.message}`, 'error');
     } finally {
         button.disabled = false;
     }

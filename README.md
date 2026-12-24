@@ -3,6 +3,24 @@
 FastAPI application for MP3-to-LRC transcription, lyric correction, sync
 testing, and ID3 tag management.
 
+## Lyrics screen
+
+The **Lyrics** tab is where a transcription is checked: listen, correct the
+words and fix the timing on one screen.
+
+- A song keeps one file name (`Song.lrc`). Its status shows how far it is:
+  **Draft** (fresh from the AI), **Corrected** (words fixed) or **Synced**
+  (timing fixed). Files saved by older versions as `_modified.lrc` or
+  `_saved.lrc` still open and show the matching status; they are not renamed.
+- The first save keeps a copy of the original transcription, so **Revert**
+  can bring it back. On the desktop version the copies and statuses live in a
+  hidden `.soniscript` folder inside the Music folder.
+- On the website the MP3 plays straight from your device; it is not uploaded
+  for listening. On the desktop version the MP3 with the same name in the
+  Music folder loads by itself.
+- **Stamp** sets the marked line to the current play time (tap the button, or
+  press Enter; Ctrl+Enter while typing). Ctrl+S saves.
+
 ## Environments
 
 | Environment | Where | Git branch | Data |

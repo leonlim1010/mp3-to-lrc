@@ -23,6 +23,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, UploadFile, File, HTTPException, Form, Request, Body
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse, FileResponse, StreamingResponse, Response
+from pydantic import BaseModel
 from bilibili_metadata import bilibili_video_id, fetch_bilibili_metadata
 import cloud_store
 
@@ -520,6 +521,7 @@ def transcribe(request: Request, audio_file: UploadFile = File(...)):
                 print(f"Saved private LRC record: {record['id']}")
             else:
                 lrc_path.write_text(lrc_content, encoding="utf-8")
+                _forget_local_lyric_state(lrc_filename)
                 print(f"Saved: {lrc_path}")
         except BaseException:
             # The user got nothing, so the attempt must not count against today.
@@ -700,11 +702,15 @@ def align_lyrics(request: Request, filename: str = Form(...), reference_lyrics: 
         if not lrc_path.exists():
             raise HTTPException(status_code=404, detail="LRC file not found.")
         original_content = lrc_path.read_text(encoding="utf-8")
+    return JSONResponse(content=_align_proposal(parse_lrc(original_content), reference_lyrics))
+
+
+def _align_proposal(original_lines: list, reference_lyrics: str) -> dict:
+    """Spread the reference lyrics over the existing lines without touching their times."""
     reference_lyrics = reference_lyrics.strip()
     if not reference_lyrics:
         raise HTTPException(status_code=400, detail="Paste the completed lyrics first.")
 
-    original_lines = parse_lrc(original_content)
     original_tokens = _alignment_tokens("\n".join(line["text"] for line in original_lines))
     reference_tokens = _alignment_tokens(reference_lyrics)
     if not original_lines or not original_tokens or not reference_tokens:
@@ -750,7 +756,7 @@ def align_lyrics(request: Request, filename: str = Form(...), reference_lyrics: 
         None, [t["key"] for t in original_tokens], [t["key"] for t in reference_tokens],
         autojunk=False,
     ).ratio() * 100)
-    return JSONResponse(content={"lines": proposal, "overall_confidence": overall})
+    return {"lines": proposal, "overall_confidence": overall}
 
 
 # ---------------------------------------------------------------------------
@@ -997,6 +1003,277 @@ def save_lrc(
         return JSONResponse(content={"saved_as": safe_name, "lines_count": lines_count})
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# ---------------------------------------------------------------------------
+# Lyrics library: one file per song, with a status instead of renamed copies
+# ---------------------------------------------------------------------------
+LYRIC_STATUSES = ("draft", "corrected", "synced")
+MAX_LYRIC_LINES = 3000
+MAX_LYRIC_CHARS = 300_000
+MAX_LYRIC_SECONDS = 100 * 60 * 60
+_LRC_META_RE = re.compile(r"^\[[A-Za-z#][A-Za-z0-9_]*:.*\]$")
+_sidecar_lock = threading.Lock()
+
+
+class LyricLine(BaseModel):
+    seconds: float = 0.0
+    text: str = ""
+
+
+class LyricsSave(BaseModel):
+    lines: List[LyricLine]
+    status: str = "corrected"
+
+
+class LyricsImport(BaseModel):
+    name: str
+    content: str
+
+
+class AlignRequest(BaseModel):
+    lines: List[LyricLine]
+    reference: str
+
+
+def _cloud_library() -> bool:
+    return bool(IS_CLOUD and cloud_store.ENABLED)
+
+
+def _display_status(name: str, stored: Optional[str]) -> str:
+    """Map a stored status, or an old _modified/_saved file name, to a status."""
+    if stored in LYRIC_STATUSES:
+        return stored
+    lowered = name.lower()
+    if stored == "modified" or lowered.endswith("_modified.lrc"):
+        return "corrected"
+    if lowered.endswith("_saved.lrc"):
+        return "synced"
+    return "draft"
+
+
+def _sidecar_dir(create: bool = False) -> Path:
+    """Hidden folder beside the songs: statuses and original transcriptions."""
+    folder = MUSIC_DIR / ".soniscript"
+    if create and not folder.exists():
+        (folder / "originals").mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            try:
+                import ctypes
+                ctypes.windll.kernel32.SetFileAttributesW(str(folder), 0x02)
+            except Exception:
+                pass
+    return folder
+
+
+def _local_statuses() -> dict:
+    try:
+        data = json.loads((_sidecar_dir() / "status.json").read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _set_local_status(name: str, status: Optional[str]) -> None:
+    with _sidecar_lock:
+        statuses = _local_statuses()
+        if status is None:
+            if name not in statuses:
+                return
+            statuses.pop(name)
+        else:
+            statuses[name] = status
+        (_sidecar_dir(create=True) / "status.json").write_text(
+            json.dumps(statuses, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _local_original_path(name: str) -> Path:
+    return _sidecar_dir() / "originals" / name
+
+
+def _forget_local_lyric_state(name: str) -> None:
+    """A fresh transcription replaces the file, so its old status and backup go."""
+    try:
+        _set_local_status(name, None)
+        backup = _local_original_path(name)
+        if backup.exists():
+            backup.unlink()
+    except OSError:
+        pass
+
+
+def _matching_mp3(lrc_name: str) -> Optional[str]:
+    """The MP3 in the Music folder that belongs to this LRC, if there is one."""
+    stem = Path(lrc_name).stem
+    for suffix in ("_modified", "_saved"):
+        if stem.lower().endswith(suffix):
+            stem = stem[:-len(suffix)]
+    candidate = MUSIC_DIR / f"{stem}.mp3"
+    return candidate.name if candidate.exists() else None
+
+
+def _lrc_metadata(content: str) -> list:
+    """Header lines such as [ar:Artist] that must survive a save."""
+    return [line.strip() for line in content.splitlines()
+            if _LRC_META_RE.match(line.strip())]
+
+
+def _lines_payload(content: str) -> list:
+    return [{"seconds": round(lrc_timestamp_to_seconds(line["timestamp_str"]), 2),
+             "text": line["text"]} for line in parse_lrc(content)]
+
+
+def _build_lrc(lines: List[LyricLine], previous_content: str = "") -> str:
+    if not lines:
+        raise HTTPException(status_code=400, detail="Add at least one lyric line before saving.")
+    if len(lines) > MAX_LYRIC_LINES:
+        raise HTTPException(status_code=400, detail=f"Too many lines (maximum {MAX_LYRIC_LINES}).")
+    out = _lrc_metadata(previous_content)
+    for line in lines:
+        if not math.isfinite(line.seconds) or not 0 <= line.seconds < MAX_LYRIC_SECONDS:
+            raise HTTPException(status_code=400, detail="A line has a time that is not valid.")
+        text = re.sub(r"\s+", " ", line.text).strip()
+        out.append(f"{seconds_to_lrc_timestamp(line.seconds)} {text}".rstrip())
+    content = "\n".join(out)
+    if len(content) > MAX_LYRIC_CHARS:
+        raise HTTPException(status_code=400, detail="These lyrics are too long to save.")
+    return content
+
+
+def _lyrics_response(file_id: str, name: str, status: str, content: str,
+                     has_original: bool, audio: Optional[str] = None) -> dict:
+    return {"id": file_id, "name": name, "status": status, "lines": _lines_payload(content),
+            "header": _lrc_metadata(content), "has_original": has_original, "audio": audio}
+
+
+@app.get("/api/lyrics")
+def lyrics_list(request: Request):
+    """Every LRC file of this user (cloud) or in the Music folder (desktop)."""
+    if _cloud_library():
+        who = cloud_store.identity(request)
+        return {"files": [
+            {"id": r["id"], "name": r["filename"],
+             "status": _display_status(r["filename"], r.get("status")),
+             "updated_at": r.get("updated_at")}
+            for r in cloud_store.list_lrc(who)]}
+    statuses = _local_statuses()
+    files = []
+    for path in sorted(MUSIC_DIR.glob("*.lrc"), key=lambda p: p.name.lower()):
+        files.append({
+            "id": path.name, "name": path.name,
+            "status": _display_status(path.name, statuses.get(path.name)),
+            "updated_at": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(),
+        })
+    return {"files": files}
+
+
+@app.post("/api/lyrics/import")
+def lyrics_import(request: Request, body: LyricsImport):
+    """Add an existing .lrc file to the library."""
+    name = Path(body.name.replace("\\", "/")).name.strip()
+    if not name.lower().endswith(".lrc") or len(name) > 255:
+        raise HTTPException(status_code=400, detail="Choose a file whose name ends in .lrc.")
+    if len(body.content) > MAX_LYRIC_CHARS:
+        raise HTTPException(status_code=400, detail="This LRC file is too large.")
+    if not parse_lrc(body.content):
+        raise HTTPException(status_code=400, detail="No timed lyric lines were found in this file.")
+    if _cloud_library():
+        who = cloud_store.identity(request)
+        record = cloud_store.save_lrc(who, name, body.content)
+        return {"id": record["id"], "name": record["filename"], "status": "draft"}
+    path = _local_lrc_path(name)
+    if path.exists():
+        raise HTTPException(status_code=409,
+                            detail=f"{name} is already in your Music folder. It was not replaced.")
+    path.write_text(body.content, encoding="utf-8")
+    return {"id": name, "name": name, "status": "draft"}
+
+
+@app.post("/api/lyrics/align")
+def lyrics_align(request: Request, body: AlignRequest):
+    """Propose corrected text for the lines now in the editor; nothing is saved."""
+    _require_identity(request)
+    lines = [{"timestamp_str": seconds_to_lrc_timestamp(line.seconds), "text": line.text}
+             for line in body.lines[:MAX_LYRIC_LINES]]
+    if len(body.reference) > MAX_LYRIC_CHARS:
+        raise HTTPException(status_code=400, detail="The pasted lyrics are too long.")
+    return _align_proposal(lines, body.reference)
+
+
+@app.get("/api/lyrics/{file_id}")
+def lyrics_get(file_id: str, request: Request):
+    if _cloud_library():
+        who = cloud_store.identity(request)
+        record = cloud_store.get_lrc(who, file_id)
+        return _lyrics_response(
+            record["id"], record["filename"],
+            _display_status(record["filename"], record.get("status")),
+            record["lrc_content"], bool(record.get("original_content")))
+    path = _local_lrc_path(file_id)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="LRC file not found.")
+    return _lyrics_response(
+        path.name, path.name, _display_status(path.name, _local_statuses().get(path.name)),
+        path.read_text(encoding="utf-8"), _local_original_path(path.name).exists(),
+        _matching_mp3(path.name))
+
+
+@app.put("/api/lyrics/{file_id}")
+def lyrics_save(file_id: str, request: Request, body: LyricsSave):
+    """Save the lines under the same file name and record the new status.
+
+    The first save keeps a copy of the transcription as it was, so the user
+    can always go back to it.
+    """
+    if body.status not in LYRIC_STATUSES:
+        raise HTTPException(status_code=400, detail="Unknown status.")
+    if _cloud_library():
+        who = cloud_store.identity(request)
+        record = cloud_store.get_lrc(who, file_id)
+        values = {"lrc_content": _build_lrc(body.lines, record["lrc_content"]),
+                  "status": body.status}
+        if not record.get("original_content"):
+            values["original_content"] = record["lrc_content"]
+        updated = cloud_store.update_lrc(who, record["id"], values)
+        return _lyrics_response(updated["id"], updated["filename"], body.status,
+                                updated["lrc_content"], True)
+    path = _local_lrc_path(file_id)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="LRC file not found.")
+    previous = path.read_text(encoding="utf-8")
+    content = _build_lrc(body.lines, previous)
+    backup = _local_original_path(path.name)
+    if not backup.exists():
+        _sidecar_dir(create=True)
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        backup.write_text(previous, encoding="utf-8")
+    path.write_text(content, encoding="utf-8")
+    _set_local_status(path.name, body.status)
+    return _lyrics_response(path.name, path.name, body.status, content, True,
+                            _matching_mp3(path.name))
+
+
+@app.post("/api/lyrics/{file_id}/revert")
+def lyrics_revert(file_id: str, request: Request):
+    """Put back the transcription as it was before the first save."""
+    if _cloud_library():
+        who = cloud_store.identity(request)
+        record = cloud_store.get_lrc(who, file_id)
+        if not record.get("original_content"):
+            raise HTTPException(status_code=404, detail="No original version is kept for this file.")
+        updated = cloud_store.update_lrc(
+            who, record["id"], {"lrc_content": record["original_content"], "status": "draft"})
+        return _lyrics_response(updated["id"], updated["filename"], "draft",
+                                updated["lrc_content"], True)
+    path = _local_lrc_path(file_id)
+    backup = _local_original_path(path.name)
+    if not path.exists() or not backup.exists():
+        raise HTTPException(status_code=404, detail="No original version is kept for this file.")
+    content = backup.read_text(encoding="utf-8")
+    path.write_text(content, encoding="utf-8")
+    _set_local_status(path.name, "draft")
+    return _lyrics_response(path.name, path.name, "draft", content, True,
+                            _matching_mp3(path.name))
 
 
 # ---------------------------------------------------------------------------

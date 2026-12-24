@@ -23,6 +23,14 @@ alter table public.transcription_usage alter column request_key drop default;
 -- SHA-256 of a nonce held only by the web server; lets it refund a failed attempt.
 alter table public.transcription_usage add column if not exists release_hash text;
 
+-- One file per song: the status says how far it is, and original_content keeps
+-- the transcription as it was before the first save. 'original' and 'modified'
+-- are the statuses of files saved before this change.
+alter table public.lrc_files add column if not exists original_content text;
+alter table public.lrc_files drop constraint if exists lrc_files_status_check;
+alter table public.lrc_files add constraint lrc_files_status_check
+    check (status in ('original', 'modified', 'draft', 'corrected', 'synced'));
+
 alter table public.lrc_files enable row level security;
 alter table public.transcription_usage enable row level security;
 grant select, insert, update, delete on public.lrc_files to authenticated;
