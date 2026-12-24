@@ -15,6 +15,7 @@ import difflib
 import unicodedata
 import math
 import hashlib
+import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
@@ -22,7 +23,6 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, UploadFile, File, HTTPException, Form, Request, Body
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse, FileResponse, StreamingResponse, Response
-from starlette.concurrency import run_in_threadpool
 from bilibili_metadata import bilibili_video_id, fetch_bilibili_metadata
 import cloud_store
 
@@ -86,7 +86,13 @@ async def lifespan(app_: FastAPI):
         _tag_tokens.clear()
 
 
-app = FastAPI(lifespan=lifespan)
+IS_CLOUD = bool(os.environ.get("RENDER") or os.environ.get("IS_CLOUD"))
+
+# The interactive API pages list every endpoint, so they stay off the public site.
+app = FastAPI(
+    lifespan=lifespan,
+    **({"docs_url": None, "redoc_url": None, "openapi_url": None} if IS_CLOUD else {}),
+)
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 
@@ -96,8 +102,6 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 # ---------------------------------------------------------------------------
 # Dynamic Environment Setup (Local PC vs Cloud)
 # ---------------------------------------------------------------------------
-IS_CLOUD = bool(os.environ.get("RENDER") or os.environ.get("IS_CLOUD"))
-
 if IS_CLOUD:
     MUSIC_DIR = Path(tempfile.gettempdir()) / "music_lrc"
     print(f"Running in CLOUD mode. Using Groq API for transcription. Output: {MUSIC_DIR}")
@@ -106,6 +110,92 @@ else:
     print(f"Running in LOCAL mode. Using local Whisper. Music directory: {MUSIC_DIR}")
 
 MUSIC_DIR.mkdir(parents=True, exist_ok=True)
+
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+
+
+# ---------------------------------------------------------------------------
+# Request guards
+# ---------------------------------------------------------------------------
+def _require_identity(request: Request):
+    """Cloud requests must carry a signed-in or guest session; local has no accounts."""
+    if IS_CLOUD and cloud_store.ENABLED:
+        return cloud_store.identity(request)
+    return None
+
+
+def _local_only() -> None:
+    """Endpoints that act on the desktop Music folder do not exist in the cloud."""
+    if IS_CLOUD:
+        raise HTTPException(status_code=404, detail="Not available in the cloud version.")
+
+
+def _client_ip(request: Request) -> str:
+    """Visitor address. In the cloud the socket peer is the hosting proxy, so the
+    address the proxy reports is used instead."""
+    if IS_CLOUD:
+        direct = request.headers.get("cf-connecting-ip", "").strip()
+        if direct:
+            return direct
+        forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if forwarded:
+            return forwarded
+    return request.client.host if request.client else "unknown"
+
+
+def _local_lrc_path(filename: str) -> Path:
+    """Resolve an LRC name inside MUSIC_DIR, refusing anything that points elsewhere."""
+    name = Path(filename).name
+    if (not name or name != filename or "/" in filename or "\\" in filename
+            or ".." in filename or not name.lower().endswith(".lrc")):
+        raise HTTPException(status_code=400, detail="Invalid LRC filename.")
+    return MUSIC_DIR / name
+
+
+def _save_upload(upload: UploadFile, max_bytes: Optional[int] = None) -> str:
+    """Copy an upload to a temp MP3, stopping as soon as it passes max_bytes."""
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as tmp:
+            tmp_path = tmp.name
+            written = 0
+            while True:
+                chunk = upload.file.read(1024 * 1024)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if max_bytes is not None and written > max_bytes:
+                    raise HTTPException(status_code=413,
+                                        detail="MP3 exceeds the 25 MB upload limit.")
+                tmp.write(chunk)
+        return tmp_path
+    except BaseException:
+        if tmp_path and os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+
+
+def _probe_duration(path: str) -> int:
+    """Whole seconds of audio, rounded up."""
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "default=noprint_wrappers=1:nokey=1", path],
+        capture_output=True, text=True, timeout=20,
+    )
+    try:
+        if probe.returncode != 0:
+            raise ValueError(probe.stderr)
+        return max(1, math.ceil(float(probe.stdout.strip())))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Could not read the MP3 duration.")
+
+
+def _refund_reservation(who, usage_id: str, release_nonce: str) -> None:
+    """Give the daily allowance back after a failed transcription. Best effort."""
+    try:
+        cloud_store.release_transcription(who, usage_id, release_nonce)
+    except Exception as exc:
+        print(f"Could not refund transcription reservation {usage_id}: {exc}")
 
 # ---------------------------------------------------------------------------
 # FFmpeg helper
@@ -132,6 +222,7 @@ setup_ffmpeg()
 # ---------------------------------------------------------------------------
 _model = None
 _model_size = "small"
+_local_transcribe_lock = threading.Lock()
 
 
 def get_local_model():
@@ -206,9 +297,11 @@ def transcribe_audio(tmp_path: str) -> list:
             print(f"Groq API error: {e}")
             raise HTTPException(status_code=500, detail=f"Groq transcription failed: {str(e)}")
     else:
-        model = get_local_model()
-        is_cuda = getattr(model, "device", None) and getattr(model.device, "type", "") == "cuda"
-        result = model.transcribe(tmp_path, word_timestamps=False, fp16=is_cuda)
+        # Requests run in worker threads; the single local model handles one at a time.
+        with _local_transcribe_lock:
+            model = get_local_model()
+            is_cuda = getattr(model, "device", None) and getattr(model.device, "type", "") == "cuda"
+            result = model.transcribe(tmp_path, word_timestamps=False, fp16=is_cuda)
         return result.get("segments", [])
 
 
@@ -344,7 +437,7 @@ async def public_config():
 
 
 @app.get("/api/usage")
-async def usage_status(request: Request):
+def usage_status(request: Request):
     """Private per-user quota plus rounded, non-identifying service estimates."""
     if not (IS_CLOUD and cloud_store.ENABLED):
         raise HTTPException(status_code=503, detail="Usage tracking is available in cloud mode.")
@@ -376,7 +469,7 @@ async def read_index():
 
 
 @app.post("/transcribe")
-async def transcribe(request: Request, audio_file: UploadFile = File(...)):
+def transcribe(request: Request, audio_file: UploadFile = File(...)):
     """
     Transcribe a single MP3 file with Whisper.
     Saves the resulting LRC to MUSIC_DIR/<stem>.lrc
@@ -392,42 +485,42 @@ async def transcribe(request: Request, audio_file: UploadFile = File(...)):
 
     tmp_path = None
     try:
-        # Save upload to a temp file
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as tmp:
-            shutil.copyfileobj(audio_file.file, tmp)
-            tmp_path = tmp.name
-
-        if IS_CLOUD and os.path.getsize(tmp_path) > 25 * 1024 * 1024:
-            raise HTTPException(status_code=413, detail="MP3 exceeds the 25 MB upload limit.")
+        tmp_path = _save_upload(audio_file, MAX_UPLOAD_BYTES if IS_CLOUD else None)
 
         usage = None
+        reservation = None
         if who:
-            probe = subprocess.run(
-                ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                 "-of", "default=noprint_wrappers=1:nokey=1", tmp_path],
-                capture_output=True, text=True, timeout=20,
-            )
-            if probe.returncode != 0:
-                raise HTTPException(status_code=400, detail="Could not read the MP3 duration.")
-            duration = max(1, math.ceil(float(probe.stdout.strip())))
-            client_ip = request.client.host if request.client else "unknown"
+            duration = _probe_duration(tmp_path)
             salt = os.environ.get("RATE_LIMIT_SALT", cloud_store.SUPABASE_URL)
-            request_key = hashlib.sha256(f"{salt}:{client_ip}".encode()).hexdigest()
-            usage = cloud_store.reserve_transcription(who, duration, request_key)
+            request_key = hashlib.sha256(f"{salt}:{_client_ip(request)}".encode()).hexdigest()
+            # Only this request knows the nonce, so only it can undo the reservation.
+            release_nonce = secrets.token_urlsafe(32)
+            usage = cloud_store.reserve_transcription(
+                who, duration, request_key,
+                hashlib.sha256(release_nonce.encode()).hexdigest(),
+            )
+            if isinstance(usage, dict) and usage.get("usage_id"):
+                reservation = (usage.pop("usage_id"), release_nonce)
 
-        print(f"Transcribing: {audio_file.filename}")
-        segments = transcribe_audio(tmp_path)
-        print(f"Got {len(segments)} segments.")
+        try:
+            print(f"Transcribing: {audio_file.filename}")
+            segments = transcribe_audio(tmp_path)
+            print(f"Got {len(segments)} segments.")
 
-        lrc_content = segments_to_lrc(segments)
+            lrc_content = segments_to_lrc(segments)
 
-        record = None
-        if who:
-            record = cloud_store.save_lrc(who, lrc_filename, lrc_content)
-            print(f"Saved private LRC record: {record['id']}")
-        else:
-            lrc_path.write_text(lrc_content, encoding="utf-8")
-            print(f"Saved: {lrc_path}")
+            record = None
+            if who:
+                record = cloud_store.save_lrc(who, lrc_filename, lrc_content)
+                print(f"Saved private LRC record: {record['id']}")
+            else:
+                lrc_path.write_text(lrc_content, encoding="utf-8")
+                print(f"Saved: {lrc_path}")
+        except BaseException:
+            # The user got nothing, so the attempt must not count against today.
+            if reservation:
+                _refund_reservation(who, *reservation)
+            raise
 
         return JSONResponse(content={
             "filename": lrc_filename,
@@ -449,7 +542,7 @@ async def transcribe(request: Request, audio_file: UploadFile = File(...)):
 
 
 @app.get("/list_lrc")
-async def list_lrc(request: Request):
+def list_lrc(request: Request):
     """
     Return filenames of all .lrc files in the Music folder
     that do NOT have '_modified' in their name.
@@ -467,7 +560,7 @@ async def list_lrc(request: Request):
 
 
 @app.get("/get_lrc/{filename}")
-async def get_lrc(filename: str, request: Request):
+def get_lrc(filename: str, request: Request):
     """
     Return parsed lines ({timestamp_str, text}) for a given LRC filename.
     Only allows files without '_modified' in the name.
@@ -479,7 +572,7 @@ async def get_lrc(filename: str, request: Request):
                                      "lines": parse_lrc(record["lrc_content"])})
     if "_modified" in filename:
         raise HTTPException(status_code=400, detail="Cannot load a _modified file.")
-    lrc_path = MUSIC_DIR / filename
+    lrc_path = _local_lrc_path(filename)
     if not lrc_path.exists():
         raise HTTPException(status_code=404, detail="File not found.")
     content = lrc_path.read_text(encoding="utf-8")
@@ -488,7 +581,7 @@ async def get_lrc(filename: str, request: Request):
 
 
 @app.get("/api/lrc/{record_id}/download")
-async def download_private_lrc(record_id: str, request: Request):
+def download_private_lrc(record_id: str, request: Request):
     if IS_CLOUD and cloud_store.ENABLED:
         who = cloud_store.identity(request)
         record = cloud_store.get_lrc(who, record_id)
@@ -511,14 +604,14 @@ async def download_private_lrc(record_id: str, request: Request):
 
 
 @app.delete("/api/lrc/{record_id}")
-async def delete_private_lrc(record_id: str, request: Request):
+def delete_private_lrc(record_id: str, request: Request):
     who = cloud_store.identity(request)
     cloud_store.delete_lrc(who, record_id)
     return Response(status_code=204)
 
 
 @app.post("/save_modified")
-async def save_modified(
+def save_modified(
     request: Request,
     filename: str = Form(...),
     corrected_lyrics: str = Form(...)
@@ -544,7 +637,7 @@ async def save_modified(
                                 "lrc_content": modified_content, "status": "modified"},
         )
         return JSONResponse(content={"saved_as": updated["filename"], "id": updated["id"]})
-    lrc_path = MUSIC_DIR / filename
+    lrc_path = _local_lrc_path(filename)
     if not lrc_path.exists():
         raise HTTPException(status_code=404, detail="Original file not found.")
 
@@ -585,7 +678,7 @@ async def save_modified(
 
 
 @app.post("/align_lyrics")
-async def align_lyrics(request: Request, filename: str = Form(...), reference_lyrics: str = Form(...)):
+def align_lyrics(request: Request, filename: str = Form(...), reference_lyrics: str = Form(...)):
     """Return a reviewable alignment proposal without writing or changing timestamps."""
     private_record = IS_CLOUD and cloud_store.ENABLED
     if private_record:
@@ -660,7 +753,7 @@ async def align_lyrics(request: Request, filename: str = Form(...), reference_ly
 # ---------------------------------------------------------------------------
 
 @app.get("/list_modified_lrc")
-async def list_modified_lrc(request: Request):
+def list_modified_lrc(request: Request):
     """
     Return sorted filenames of all *_modified.lrc files in the Music folder.
     """
@@ -676,10 +769,12 @@ async def list_modified_lrc(request: Request):
     return JSONResponse(content={"files": files})
 
 @app.get("/list_mp3")
-async def list_mp3():
+def list_mp3():
     """
     Return sorted filenames of all .mp3 files in the Music folder.
     """
+    if IS_CLOUD:
+        return JSONResponse(content={"files": []})
     files = [
         f.name for f in MUSIC_DIR.glob("*.mp3")
     ]
@@ -688,7 +783,7 @@ async def list_mp3():
 
 
 @app.get("/get_modified_lrc/{filename}")
-async def get_modified_lrc(filename: str, request: Request):
+def get_modified_lrc(filename: str, request: Request):
     """
     Return parsed lines for a *_modified.lrc file.
     Each line: {timestamp_str, seconds, text}
@@ -702,7 +797,7 @@ async def get_modified_lrc(filename: str, request: Request):
         return JSONResponse(content={"id": record["id"], "filename": record["filename"], "lines": parsed})
     if "_modified" not in filename:
         raise HTTPException(status_code=400, detail="Only _modified files allowed.")
-    lrc_path = MUSIC_DIR / filename
+    lrc_path = _local_lrc_path(filename)
     if not lrc_path.exists():
         raise HTTPException(status_code=404, detail="File not found.")
     content = lrc_path.read_text(encoding="utf-8")
@@ -714,20 +809,19 @@ async def get_modified_lrc(filename: str, request: Request):
 
 
 @app.post("/upload_audio")
-async def upload_audio(audio_file: UploadFile = File(...)):
+def upload_audio(request: Request, audio_file: UploadFile = File(...)):
     """
     Accept an MP3 upload for the Sync Tester.
     Saves it to a temp file, returns a token used to stream it back.
     """
+    _require_identity(request)
     if not audio_file.filename.lower().endswith(".mp3"):
         raise HTTPException(status_code=400, detail="Only MP3 files are supported.")
 
     _cleanup_old_tokens()
 
     token = str(uuid.uuid4())
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as tmp:
-        shutil.copyfileobj(audio_file.file, tmp)
-        tmp_path = tmp.name
+    tmp_path = _save_upload(audio_file, MAX_UPLOAD_BYTES if IS_CLOUD else None)
 
     with _token_lock:
         _audio_tokens[token] = {"path": tmp_path, "created_at": time.time()}
@@ -810,6 +904,7 @@ async def stream_local_audio(filename: str, request: Request):
     """
     Stream a local MP3 file from the Music directory.
     """
+    _local_only()
     if not filename.lower().endswith(".mp3"):
         raise HTTPException(status_code=400, detail="Only MP3 files are allowed.")
         
@@ -876,7 +971,7 @@ async def stream_local_audio(filename: str, request: Request):
 
 
 @app.post("/save_lrc")
-async def save_lrc(
+def save_lrc(
     request: Request,
     filename: str = Form(...),
     lrc_content: str = Form(...),
@@ -1060,18 +1155,13 @@ def _tag_token_record(token: str, who: cloud_store.Identity) -> dict:
 # ---------------------------------------------------------------------------
 
 @app.post("/api/tag/upload")
-async def upload_tag_mp3(request: Request, audio_file: UploadFile = File(...)):
+def upload_tag_mp3(request: Request, audio_file: UploadFile = File(...)):
     who = cloud_store.identity(request)
     if not audio_file.filename.lower().endswith(".mp3"):
         raise HTTPException(status_code=400, detail="Only MP3 files are supported.")
     _cleanup_old_tokens()
     token = str(uuid.uuid4())
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as tmp:
-        shutil.copyfileobj(audio_file.file, tmp)
-        path = Path(tmp.name)
-    if path.stat().st_size > 25 * 1024 * 1024:
-        path.unlink(missing_ok=True)
-        raise HTTPException(status_code=413, detail="MP3 exceeds the 25 MB upload limit.")
+    path = Path(_save_upload(audio_file, MAX_UPLOAD_BYTES))
     try:
         _validate_tag_mp3(path)
     except Exception:
@@ -1086,7 +1176,7 @@ async def upload_tag_mp3(request: Request, audio_file: UploadFile = File(...)):
 
 
 @app.post("/api/tag/{token}")
-async def update_uploaded_tags(
+def update_uploaded_tags(
     token: str,
     request: Request,
     title: str = Form(""), artist: str = Form(""), album: str = Form(""),
@@ -1100,7 +1190,7 @@ async def update_uploaded_tags(
 
 
 @app.get("/api/tag/{token}/download")
-async def download_tagged_mp3(token: str, request: Request, filename: str = "tagged.mp3"):
+def download_tagged_mp3(token: str, request: Request, filename: str = "tagged.mp3"):
     who = cloud_store.identity(request)
     record = _tag_token_record(token, who)
     safe_name = Path(filename).name
@@ -1109,11 +1199,13 @@ async def download_tagged_mp3(token: str, request: Request, filename: str = "tag
     return FileResponse(record["path"], media_type="audio/mpeg", filename=safe_name)
 
 @app.get("/list_all_mp3")
-async def list_all_mp3():
+def list_all_mp3():
     """
     Return all .mp3 files in Music dir with their basic ID3 tags.
     Response: { files: [{filename, title, artist, album}] }
     """
+    if IS_CLOUD:
+        return JSONResponse(content={"files": []})
     results = []
     for f in sorted(MUSIC_DIR.glob("*.mp3")):
         tags = _read_tags(f)
@@ -1127,8 +1219,9 @@ async def list_all_mp3():
 
 
 @app.get("/get_tags/{filename}")
-async def get_tags(filename: str):
+def get_tags(filename: str):
     """Return full ID3 tags + base64 cover art for a single MP3."""
+    _local_only()
     safe_name = Path(filename).name
     if not safe_name.lower().endswith(".mp3"):
         raise HTTPException(status_code=400, detail="Only MP3 files allowed.")
@@ -1146,7 +1239,7 @@ async def get_tags(filename: str):
 
 
 @app.post("/update_tags")
-async def update_tags(
+def update_tags(
     filename:   str = Form(...),
     title:      str = Form(""),
     artist:     str = Form(""),
@@ -1159,6 +1252,7 @@ async def update_tags(
     Write ID3 tags back to an MP3 in the Music folder.
     cover_data is a base64 data-URL (data:image/...;base64,...), or "" to clear.
     """
+    _local_only()
     if not MUTAGEN_AVAILABLE:
         raise HTTPException(status_code=500, detail="mutagen not installed.")
     safe_name = Path(filename).name
@@ -1173,7 +1267,7 @@ async def update_tags(
 
 
 @app.post("/rename_mp3")
-async def rename_mp3(
+def rename_mp3(
     filename: str = Form(...),
     new_name: str = Form(...),    # just the new basename (no path), e.g. "Artist - Title.mp3"
 ):
@@ -1181,6 +1275,7 @@ async def rename_mp3(
     Rename an MP3 in the Music folder.
     Returns {old_name, new_name}.
     """
+    _local_only()
     old_safe = Path(filename).name
     new_safe = Path(new_name).name
 
@@ -1201,11 +1296,12 @@ async def rename_mp3(
 
 
 @app.get("/search_metadata")
-async def search_metadata(q: str):
+def search_metadata(q: str, request: Request):
     """
     Search the iTunes Search API for track candidates matching the query.
     Returns up to 10 results: [{title, artist, album, year, artwork_url}]
     """
+    _require_identity(request)
     if not q.strip():
         return JSONResponse(content={"results": []})
     try:
@@ -1240,17 +1336,18 @@ async def search_metadata(q: str):
 
 
 @app.post("/fetch_youtube_meta")
-async def fetch_youtube_meta(url: str = Form(...)):
+def fetch_youtube_meta(request: Request, url: str = Form(...)):
     """
     Read Bilibili page metadata directly; use yt-dlp for other video URLs.
     Returns {title, artist, album, channel, thumbnail}.
     """
+    _require_identity(request)
     if not url.strip():
         raise HTTPException(status_code=400, detail="URL is required.")
     video_id = bilibili_video_id(url.strip())
     if video_id:
         try:
-            info = await run_in_threadpool(fetch_bilibili_metadata, video_id, include_cover=True)
+            info = fetch_bilibili_metadata(video_id, include_cover=True)
             return JSONResponse(content=info)
         except ValueError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc

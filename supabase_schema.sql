@@ -20,6 +20,8 @@ create table if not exists public.transcription_usage (
 );
 alter table public.transcription_usage add column if not exists request_key text not null default 'legacy';
 alter table public.transcription_usage alter column request_key drop default;
+-- SHA-256 of a nonce held only by the web server; lets it refund a failed attempt.
+alter table public.transcription_usage add column if not exists release_hash text;
 
 alter table public.lrc_files enable row level security;
 alter table public.transcription_usage enable row level security;
@@ -51,9 +53,13 @@ grant usage on schema private to authenticated;
 
 drop function if exists public.reserve_transcription(integer);
 drop function if exists public.reserve_transcription(integer, text);
-create or replace function private.reserve_transcription(p_audio_seconds integer, p_request_key text)
+drop function if exists public.reserve_transcription(integer, text, text);
+drop function if exists private.reserve_transcription(integer, text);
+create or replace function private.reserve_transcription(
+    p_audio_seconds integer, p_request_key text, p_release_hash text default null)
 returns jsonb language plpgsql security definer set search_path = pg_catalog, public as $$
 declare
+    usage_id uuid;
     uid uuid := auth.uid();
     anonymous boolean := coalesce((auth.jwt()->>'is_anonymous')::boolean, false);
     request_limit integer := case when anonymous then 3 else 10 end;
@@ -77,22 +83,55 @@ begin
             and created_at >= date_trunc('day', now());
         if ip_used >= 6 then raise exception 'Guest limit reached for this network'; end if;
     end if;
-    insert into public.transcription_usage(user_id, request_key, audio_seconds)
-      values(uid, p_request_key, p_audio_seconds);
+    insert into public.transcription_usage(user_id, request_key, audio_seconds, release_hash)
+      values(uid, p_request_key, p_audio_seconds, p_release_hash)
+      returning id into usage_id;
     return jsonb_build_object('used', used + 1, 'limit', request_limit,
-                              'remaining', request_limit - used - 1);
+                              'remaining', request_limit - used - 1,
+                              'usage_id', usage_id);
 end $$;
 
-revoke all on function private.reserve_transcription(integer, text) from public, anon;
-grant execute on function private.reserve_transcription(integer, text) to authenticated;
+revoke all on function private.reserve_transcription(integer, text, text) from public, anon;
+grant execute on function private.reserve_transcription(integer, text, text) to authenticated;
 
-create function public.reserve_transcription(p_audio_seconds integer, p_request_key text)
+create function public.reserve_transcription(
+    p_audio_seconds integer, p_request_key text, p_release_hash text default null)
 returns jsonb language sql security invoker set search_path = pg_catalog, private as $$
-    select private.reserve_transcription(p_audio_seconds, p_request_key)
+    select private.reserve_transcription(p_audio_seconds, p_request_key, p_release_hash)
 $$;
-revoke all on function public.reserve_transcription(integer, text) from public;
-revoke all on function public.reserve_transcription(integer, text) from anon;
-grant execute on function public.reserve_transcription(integer, text) to authenticated;
+revoke all on function public.reserve_transcription(integer, text, text) from public;
+revoke all on function public.reserve_transcription(integer, text, text) from anon;
+grant execute on function public.reserve_transcription(integer, text, text) to authenticated;
+
+-- Refund a reservation whose transcription failed. The caller must present the
+-- nonce whose hash was stored at reservation time. Only the web server knows
+-- it, so a user cannot refund a transcription that succeeded.
+create or replace function private.release_transcription(p_usage_id uuid, p_release_nonce text)
+returns boolean language plpgsql security definer set search_path = pg_catalog, public as $$
+declare
+    removed integer;
+begin
+    if auth.uid() is null then raise exception 'Authentication required'; end if;
+    delete from public.transcription_usage
+      where id = p_usage_id
+        and user_id = auth.uid()
+        and release_hash is not null
+        and release_hash = encode(sha256(convert_to(p_release_nonce, 'UTF8')), 'hex')
+        and created_at >= now() - interval '1 hour';
+    get diagnostics removed = row_count;
+    return removed > 0;
+end $$;
+
+revoke all on function private.release_transcription(uuid, text) from public, anon;
+grant execute on function private.release_transcription(uuid, text) to authenticated;
+
+create or replace function public.release_transcription(p_usage_id uuid, p_release_nonce text)
+returns boolean language sql security invoker set search_path = pg_catalog, private as $$
+    select private.release_transcription(p_usage_id, p_release_nonce)
+$$;
+revoke all on function public.release_transcription(uuid, text) from public;
+revoke all on function public.release_transcription(uuid, text) from anon;
+grant execute on function public.release_transcription(uuid, text) to authenticated;
 
 create or replace function private.get_usage_status()
 returns jsonb language plpgsql security definer set search_path = pg_catalog, public as $$

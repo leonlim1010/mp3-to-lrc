@@ -69,10 +69,30 @@ def identity(request: Request) -> Identity:
     )
 
 
-def reserve_transcription(who: Identity, duration_seconds: int, request_key: str):
+def reserve_transcription(who: Identity, duration_seconds: int, request_key: str,
+                          release_hash: str | None = None):
+    """Count one transcription against today's allowance.
+
+    release_hash is the SHA-256 of a nonce only the server holds; presenting
+    that nonce to release_transcription() undoes the reservation.
+    """
+    body = {"p_audio_seconds": duration_seconds, "p_request_key": request_key}
+    if release_hash:
+        try:
+            return _request("/rest/v1/rpc/reserve_transcription", who.token, "POST",
+                            {**body, "p_release_hash": release_hash})
+        except HTTPException as exc:
+            # Database not yet updated with the refund functions: reserve the
+            # old way (no refund possible) instead of failing every upload.
+            if "Could not find the function" not in str(exc.detail):
+                raise
+    return _request("/rest/v1/rpc/reserve_transcription", who.token, "POST", body)
+
+
+def release_transcription(who: Identity, usage_id: str, release_nonce: str):
     return _request(
-        "/rest/v1/rpc/reserve_transcription", who.token, "POST",
-        {"p_audio_seconds": duration_seconds, "p_request_key": request_key},
+        "/rest/v1/rpc/release_transcription", who.token, "POST",
+        {"p_usage_id": usage_id, "p_release_nonce": release_nonce},
     )
 
 

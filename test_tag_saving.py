@@ -1,4 +1,3 @@
-import asyncio
 import base64
 import json
 import shutil
@@ -67,7 +66,7 @@ class TagSavingTests(unittest.TestCase):
                 patch.object(main, "_cleanup_old_tokens"), \
                 patch.object(main.tempfile, "tempdir", self.directory.name):
             with self.assertRaises(HTTPException) as error:
-                asyncio.run(main.upload_tag_mp3(request=None, audio_file=uploaded))
+                main.upload_tag_mp3(request=None, audio_file=uploaded)
             self.assertEqual(error.exception.status_code, 400)
             self.assertEqual(main._tag_tokens, {})
             self.assertEqual(list(Path(self.directory.name).iterdir()), [])
@@ -87,10 +86,10 @@ class TagSavingTests(unittest.TestCase):
     def test_local_save_endpoint(self):
         shutil.copyfile(Path(main.BASE_DIR) / "test_1s.mp3", self.path)
         with patch.object(main, "MUSIC_DIR", self.path.parent):
-            result = asyncio.run(main.update_tags(
+            result = main.update_tags(
                 filename=self.path.name, title="Title", artist="Artist", album="",
                 year="", genre="", cover_data=self.cover,
-            ))
+            )
         self.assertEqual(json.loads(result.body), {"saved": "song.mp3"})
         self.assertEqual(str(ID3(self.path)["TIT2"]), "Title")
 
@@ -99,10 +98,10 @@ class TagSavingTests(unittest.TestCase):
         record = {"path": str(self.path), "filename": "song.mp3"}
         with patch.object(main.cloud_store, "identity", return_value=object()), \
                 patch.object(main, "_tag_token_record", return_value=record):
-            result = asyncio.run(main.update_uploaded_tags(
+            result = main.update_uploaded_tags(
                 token="test-token", request=None, title="Title", artist="Artist",
                 album="", year="", genre="", cover_data=self.cover,
-            ))
+            )
         self.assertEqual(result, {"saved": "song.mp3"})
         self.assertEqual(ID3(self.path).getall("APIC")[0].data, self.cover_bytes)
 
