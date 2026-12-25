@@ -1,7 +1,8 @@
 name: Supabase recovery
 on:
   schedule:
-    - cron: '7,22,37,52 * * * *'
+    # Stagger away from the top of the hour. Runs at :13, :28, :43 and :58 UTC.
+    - cron: '13,28,43,58 * * * *'
   workflow_dispatch:
     inputs:
       mode:
