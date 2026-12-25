@@ -37,7 +37,7 @@ jobs:
           sparse-checkout: .github/supabase-watch
       - name: Test recovery safeguards offline
         working-directory: .github/supabase-watch
-        run: python3 -m unittest -v
+        run: python3 -m unittest -bv
       - name: Check both Supabase projects
         if: github.event_name == 'schedule' || inputs.mode == 'inspect'
         working-directory: .github/supabase-watch

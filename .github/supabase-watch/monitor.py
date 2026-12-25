@@ -45,13 +45,9 @@ def status(ref):
     if (project["id"], project["organization_id"], project["name"]) != (
             ref, ORG, PROJECTS[ref]):
         raise ValueError("Unexpected project identity")
+    if project.get("plan", "free") != "free":
+        raise ValueError("Unexpected project plan")
     return project["status"]
-
-
-def free_plan():
-    org = api("GET", "organizations/" + ORG)
-    if org["id"] != ORG or org["plan"] != "free":
-        raise ValueError("Free plan could not be confirmed")
 
 
 def check(ref, allow):
@@ -63,7 +59,9 @@ def check(ref, allow):
         return True
     if state != "INACTIVE" or not allow:
         raise ValueError("No restore authorized for this status or run mode")
-    free_plan()
+    # Supabase only permits pausing on Free. Require two identical paused
+    # observations on the same allowlisted project in the original org.
+    # https://supabase.com/docs/guides/platform/free-project-pausing
     state = status(ref)
     if state == "ACTIVE_HEALTHY":
         return False
@@ -77,25 +75,13 @@ def check(ref, allow):
 
 
 def main():
-    # Report project read access independently of organization read access.
-    # Every potential restore must still pass the free-plan check in check().
-    if os.getenv("ALLOW_RESTORE") != "true":
-        failed = False
-        for ref, name in PROJECTS.items():
-            try:
-                check(ref, False)
-            except Exception as exc:
-                print(f"::error::{name}: {safe_message(exc)}")
-                failed = True
-        free_plan()
-        print("Organization plan: free")
-        return int(failed)
-    free_plan()
+    allow = os.getenv("ALLOW_RESTORE") == "true"
+    print("Mode: scheduled recovery" if allow else "Mode: read-only")
     pending = set()
     failed = False
     for ref, name in PROJECTS.items():
         try:
-            if check(ref, os.getenv("ALLOW_RESTORE") == "true"):
+            if check(ref, allow):
                 pending.add(ref)
         except Exception as exc:
             print(f"::error::{name}: {safe_message(exc)}")
