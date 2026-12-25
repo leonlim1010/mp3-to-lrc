@@ -14,6 +14,8 @@
         revert: $('revert-btn'), del: $('delete-btn'), download: $('download-btn'), save: $('lyrics-save-btn'),
         audio: $('ly-audio'), audioInput: $('ly-audio-input'), audioName: $('ly-audio-name'),
         audioPick: $('ly-audio-pick-label'),
+        folderPick: $('ly-folder-pick-label'), folderInput: $('ly-folder-input'),
+        folderText: $('ly-folder-pick-text'),
         pasteBtn: $('ly-paste-btn'), shiftMinus: $('ly-shift-minus'), shiftPlus: $('ly-shift-plus'),
         shiftVal: $('ly-shift-val'), undo: $('ly-undo-btn'), addLine: $('ly-add-btn'),
         alignBox: $('auto-align-box'), reference: $('reference-lyrics'),
@@ -134,6 +136,10 @@
             const name = document.createElement('span');
             name.className = 'lrc-file-name';
             name.textContent = file.name;
+            if (window.sessionAudioFiles && window.sessionAudioFiles.has(audioKey(file.name))) {
+                name.textContent = `♪ ${file.name}`;
+                name.title = 'Audio for this song is ready on this device';
+            }
             if (counts.get(file.name) > 1 && file.updated_at) {
                 const when = document.createElement('small');
                 when.className = 'lrc-file-when';
@@ -239,7 +245,39 @@
         refreshRowFlags();
     }
 
+    const AUDIO_NAME = /\.(mp3|m4a|wav|ogg|flac|aac)$/i;
+
+    /** The website cannot read the disk, so the visitor points it at their music once. */
+    function refreshFolderPick() {
+        const cloud = Boolean(window.appConfig && window.appConfig.cloud);
+        els.folderPick.hidden = !cloud;      // the desktop version finds the MP3 itself
+        const folders = 'webkitdirectory' in els.folderInput;
+        if (folders) els.folderInput.setAttribute('webkitdirectory', '');
+        else els.folderInput.removeAttribute('webkitdirectory');
+        els.folderText.textContent = folders ? 'Choose music folder' : 'Choose several MP3s';
+    }
+
+    els.folderInput.addEventListener('change', () => {
+        const files = Array.from(els.folderInput.files).filter(file => AUDIO_NAME.test(file.name));
+        els.folderInput.value = '';
+        if (!files.length) {
+            toast('No audio files were found there.', 'error');
+            return;
+        }
+        files.forEach(file => window.sessionAudioFiles.set(audioKey(file.name), file));
+        const matched = state.files.filter(file => window.sessionAudioFiles.has(audioKey(file.name))).length;
+        toast(`${files.length} audio file${files.length === 1 ? '' : 's'} ready on this device. `
+            + `${matched} of your ${state.files.length} lyric file${state.files.length === 1 ? '' : 's'} `
+            + `now ${matched === 1 ? 'has' : 'have'} audio. Nothing was uploaded.`, 'success');
+        renderList();
+        if (state.current && !state.hasAudio) {
+            const file = window.sessionAudioFiles.get(audioKey(state.current.name));
+            if (file) setAudio(URL.createObjectURL(file), file.name, true);
+        }
+    });
+
     function loadAudioFor(data) {
+        refreshFolderPick();
         const remembered = window.sessionAudioFiles && window.sessionAudioFiles.get(audioKey(data.name));
         if (remembered) {
             setAudio(URL.createObjectURL(remembered), remembered.name, true);
@@ -326,6 +364,7 @@
             time.spellcheck = false;
             time.autocomplete = 'off';
             time.setAttribute('aria-label', `Line ${index + 1} time`);
+            time.title = 'Click to make this the next line to stamp';
 
             const text = document.createElement('input');
             text.className = 'ly-text';
@@ -364,6 +403,7 @@
         }
         els.lineInfo.textContent = state.lines.length
             ? `${state.lines.length} lines${state.active >= 0 ? ` · playing line ${state.active + 1}` : ''}`
+              + (state.target < state.lines.length ? ` · next stamp: line ${state.target + 1}` : '')
             : '';
     }
 
@@ -427,14 +467,6 @@
         refreshChrome();
     });
 
-    els.rows.addEventListener('focusin', event => {
-        const index = rowIndex(event.target);
-        if (index < 0) return;
-        if (event.target.classList.contains('ly-text') || event.target.classList.contains('ly-time')) {
-            setTarget(index);
-        }
-    });
-
     els.rows.addEventListener('focusout', event => {
         if (event.target.classList.contains('ly-text')) typingRow = -1;
     });
@@ -471,10 +503,11 @@
     els.rows.addEventListener('click', event => {
         const index = rowIndex(event.target);
         if (index < 0) return;
-        if (event.target.classList.contains('ly-text') || event.target.classList.contains('ly-time')) {
+        if (event.target.classList.contains('ly-time')) {
+            // The stamp target is chosen on purpose, by the time box. Clicking
+            // a line's words to correct them, or playing from it, leaves it alone.
             if (state.target !== index) setTarget(index);
         } else if (event.target.classList.contains('ly-play')) {
-            setTarget(index);
             playFrom(index);
             event.target.blur();      // so Enter stamps instead of pressing Play again
         } else if (event.target.classList.contains('ly-more')) {
@@ -550,6 +583,8 @@
         closeMenu();
         if (action === 'play') {
             playFrom(index);
+        } else if (action === 'target') {
+            setTarget(index);
         } else if (action === 'above') {
             const previous = state.lines[index - 1];
             const seconds = previous ? midpoint(previous.seconds, line.seconds) : round2(Math.max(0, line.seconds - 2));

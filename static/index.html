@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SoniScript — MP3 to LRC</title>
     <meta name="description" content="Transcribe MP3 files to LRC and correct lyrics with precise timestamps.">
-    <link rel="stylesheet" href="/static/style.css?v=20261227-7">
+    <link rel="stylesheet" href="/static/style.css?v=20261227-8">
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600&display=swap" rel="stylesheet">
 </head>
 
@@ -187,6 +187,11 @@
                                     <input type="file" id="ly-audio-input" accept=".mp3,audio/*" hidden>
                                     Choose MP3
                                 </label>
+                                <label class="btn btn-ghost ly-audio-pick" id="ly-folder-pick-label" hidden
+                                       title="Pick your music once. Each song then finds its audio by name. The files stay on this device.">
+                                    <input type="file" id="ly-folder-input" accept=".mp3,audio/*" multiple hidden>
+                                    <span id="ly-folder-pick-text">Choose music folder</span>
+                                </label>
                             </div>
                         </div>
 
@@ -231,7 +236,7 @@
 
                         <div class="ly-stamp-bar">
                             <button class="btn btn-primary ly-stamp-btn" id="ly-stamp-btn">🎯 Stamp line 1</button>
-                            <span class="ly-stamp-hint">Sets the marked line to the current play time. Keyboard: Enter, or Ctrl+Enter while typing.</span>
+                            <span class="ly-stamp-hint">Sets the line with the <span class="ly-key-target">purple time</span> to the current play time. Click a line's time to choose it; editing words does not move it. Keyboard: Enter, or Ctrl+Enter while typing.</span>
                         </div>
                     </div>
                 </main>
@@ -462,6 +467,7 @@
     <div class="ly-menu" id="ly-menu" role="menu" hidden>
         <button type="button" role="menuitem" data-act="play">▶ Play from here</button>
         <button type="button" role="menuitem" data-act="now">Set time to now</button>
+        <button type="button" role="menuitem" data-act="target">Stamp from this line</button>
         <div class="ly-menu-nudge">
             <button type="button" role="menuitem" data-act="minus" title="0.1 seconds earlier">−0.1s</button>
             <button type="button" role="menuitem" data-act="plus" title="0.1 seconds later">+0.1s</button>
@@ -483,9 +489,9 @@
     <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.112.2"></script>
-    <script src="/static/auth.js?v=20261227-7"></script>
-    <script src="/static/script.js?v=20261227-7"></script>
-    <script src="/static/lyrics.js?v=20261227-7"></script>
+    <script src="/static/auth.js?v=20261227-8"></script>
+    <script src="/static/script.js?v=20261227-8"></script>
+    <script src="/static/lyrics.js?v=20261227-8"></script>
 </body>
 
 </html>
