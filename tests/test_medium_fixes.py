@@ -102,3 +102,27 @@ class RangeRequests(LocalCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PhantomLines(unittest.TestCase):
+    """The speech model invents stock phrases over music with no singing."""
+
+    def test_made_up_closing_line_is_dropped(self):
+        segments = [{"start": 25.0, "text": "Now I am waiting"}, {"start": 30.0, "text": " Thank you."}]
+        self.assertEqual([s["text"] for s in main._drop_phantom_segments(segments, 30.8)],
+                         ["Now I am waiting"])
+
+    def test_line_marked_as_not_speech_is_dropped_anywhere(self):
+        segments = [{"start": 0.0, "text": "谢谢观看", "no_speech_prob": 0.9},
+                    {"start": 12.0, "text": "real words"}]
+        self.assertEqual(len(main._drop_phantom_segments(segments, 200)), 1)
+
+    def test_sung_thank_you_is_kept(self):
+        segments = [{"start": 10.0, "text": "Thank you", "no_speech_prob": 0.02},
+                    {"start": 14.0, "text": "for the music"},
+                    {"start": 60.0, "text": "Thank you", "no_speech_prob": 0.05}]
+        self.assertEqual(len(main._drop_phantom_segments(segments, 200)), 3)
+
+    def test_ordinary_last_line_is_kept(self):
+        segments = [{"start": 29.9, "text": "come home"}]
+        self.assertEqual(len(main._drop_phantom_segments(segments, 30.8)), 1)

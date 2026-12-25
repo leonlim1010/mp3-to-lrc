@@ -298,7 +298,8 @@ def transcribe_audio(tmp_path: str) -> list:
                 if start_val is not None:
                     parsed_segments.append({
                         "start": float(start_val),
-                        "text": str(text_val or "").strip()
+                        "text": str(text_val or "").strip(),
+                        "no_speech_prob": _get_val(s, "no_speech_prob"),
                     })
 
             return parsed_segments
@@ -314,6 +315,40 @@ def transcribe_audio(tmp_path: str) -> list:
             is_cuda = getattr(model, "device", None) and getattr(model.device, "type", "") == "cuda"
             result = model.transcribe(tmp_path, word_timestamps=False, fp16=is_cuda)
         return result.get("segments", [])
+
+
+# Phrases speech models invent over music or silence where nobody is singing.
+_PHANTOM_PHRASES = {
+    "thank you", "thanks", "thank you for watching", "thanks for watching",
+    "thank you very much", "thank you so much", "please subscribe", "bye", "bye bye",
+    "you", "the end", "subtitles by the amara org community",
+    "谢谢", "謝謝", "谢谢观看", "謝謝觀看", "谢谢大家", "謝謝大家",
+    "请不吝点赞订阅转发打赏支持明镜与点点栏目", "字幕由amara org社区提供",
+    "ご視聴ありがとうございました", "시청해주셔서 감사합니다", "감사합니다",
+}
+
+
+def _drop_phantom_segments(segments: list, duration: Optional[float] = None) -> list:
+    """Remove a stock phrase the model made up where there is no singing.
+
+    A line goes only if it is one of the known phrases AND either the model
+    itself marked the stretch as probably not speech, or it is the very last
+    line and starts in the final second of the audio. Sung words are kept.
+    """
+    kept = []
+    for index, segment in enumerate(segments):
+        text = str(segment.get("text") or "")
+        plain = re.sub(r"[\W_]+", " ", text.lower()).strip()
+        if plain in _PHANTOM_PHRASES:
+            probability = segment.get("no_speech_prob")
+            start = float(segment.get("start") or 0)
+            at_the_end = (index == len(segments) - 1 and duration is not None
+                          and start >= float(duration) - 1.5)
+            if (isinstance(probability, (int, float)) and probability >= 0.5) or at_the_end:
+                print(f"Dropped a phantom line at {start:.2f}s: {text!r}")
+                continue
+        kept.append(segment)
+    return kept
 
 
 # ---------------------------------------------------------------------------
@@ -526,6 +561,11 @@ def transcribe(request: Request, audio_file: UploadFile = File(...), replace: st
         try:
             print(f"Transcribing: {audio_file.filename}")
             segments = transcribe_audio(tmp_path)
+            try:
+                audio_seconds = MP3(tmp_path).info.length
+            except Exception:
+                audio_seconds = None
+            segments = _drop_phantom_segments(segments, audio_seconds)
             print(f"Got {len(segments)} segments.")
 
             lrc_content = segments_to_lrc(segments)
