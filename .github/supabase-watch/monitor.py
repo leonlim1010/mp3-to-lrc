@@ -30,7 +30,14 @@ def api(method, path):
         with build_opener(NoRedirect).open(request, timeout=12) as response:
             return json.load(response) if method == "GET" else None
     except HTTPError as exc:
-        raise RuntimeError(f"Supabase {method} returned HTTP {exc.code}") from None
+        detail = ""
+        if exc.code == 403:
+            body = exc.read(4096).lower()
+            if b"privilege" in body or b"permission" in body or b"scope" in body:
+                detail = " (insufficient permissions)"
+            elif b"<html" in body:
+                detail = " (HTML access block)"
+        raise RuntimeError(f"Supabase {method} {path} returned HTTP {exc.code}{detail}") from None
 
 
 def status(ref):
@@ -70,6 +77,19 @@ def check(ref, allow):
 
 
 def main():
+    # Report project read access independently of organization read access.
+    # Every potential restore must still pass the free-plan check in check().
+    if os.getenv("ALLOW_RESTORE") != "true":
+        failed = False
+        for ref, name in PROJECTS.items():
+            try:
+                check(ref, False)
+            except Exception as exc:
+                print(f"::error::{name}: {safe_message(exc)}")
+                failed = True
+        free_plan()
+        print("Organization plan: free")
+        return int(failed)
     free_plan()
     pending = set()
     failed = False
