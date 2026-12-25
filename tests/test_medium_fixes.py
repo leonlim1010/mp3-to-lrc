@@ -135,6 +135,13 @@ class PhantomLines(unittest.TestCase):
         english = [{"start": 1.0, "text": "real line"}, {"start": 200.0, "text": "Subtitles by the Amara.org community"}]
         self.assertEqual(len(main._drop_phantom_segments(english, 205)), 1)
 
+    def test_a_run_of_made_up_credits_is_dropped_whole(self):
+        segments = [{"start": 2.5, "text": "曲 李宗盛"}, {"start": 3.4, "text": "詞曲 李宗盛"},
+                    {"start": 4.0, "text": "作词：某人"}, {"start": 23.9, "text": "first sung line"},
+                    {"start": 60.0, "text": "last sung line"}]
+        self.assertEqual([s["text"] for s in main._drop_phantom_segments(segments, 249)],
+                         ["first sung line", "last sung line"])
+
     def test_a_credit_like_line_in_the_middle_is_kept(self):
         segments = [{"start": 1.0, "text": "a"}, {"start": 50.0, "text": "Please subscribe to my heart"},
                     {"start": 90.0, "text": "b"}]

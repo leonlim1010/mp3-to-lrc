@@ -372,7 +372,7 @@ _PHANTOM_PHRASES = {
 # Credits and captions the model copies from video subtitles it was trained on.
 # They are never lyrics, so one at the very start or end of a song is dropped.
 _PHANTOM_CREDIT = re.compile(
-    r"^\s*(?:作?[词詞]曲?|作曲|[编編]曲|[填作][词詞]|演唱|[监監]制|制作人|製作人)\s*[:：\s]"
+    r"^\s*(?:[作填]?[词詞]|作?曲|[编編]曲|演唱|[监監]制|制作人|製作人)+\s*[:：\s]"
     r"|字幕|独播|獨播|[剧劇][场場]|[订訂][阅閱]|点赞|點贊|打赏|明镜"
     r"|자막|구독|시청해\s*주셔서"
     r"|ご視聴|チャンネル登録"
@@ -393,6 +393,15 @@ def _drop_phantom_segments(segments: list, duration: Optional[float] = None) -> 
     """
     kept = []
     last = len(segments) - 1
+    is_credit = [bool(_PHANTOM_CREDIT.search(str(s.get("text") or ""))) for s in segments]
+    # Credits come in runs ("Lyrics: ...", "Music: ..."), so take the whole
+    # run at the start and at the end, not just one line.
+    edge = set()
+    for order in (range(len(segments)), range(last, -1, -1)):
+        for index in order:
+            if not is_credit[index]:
+                break
+            edge.add(index)
     for index, segment in enumerate(segments):
         text = str(segment.get("text") or "")
         start = float(segment.get("start") or 0)
@@ -403,8 +412,8 @@ def _drop_phantom_segments(segments: list, duration: Optional[float] = None) -> 
         if plain in _PHANTOM_PHRASES:
             at_the_end = index == last and duration is not None and start >= float(duration) - 1.5
             drop = not_speech or at_the_end
-        if not drop and _PHANTOM_CREDIT.search(text):
-            drop = not_speech or index in (0, last)
+        if not drop and is_credit[index]:
+            drop = not_speech or index in edge
         if drop and len(segments) > 1:
             print(f"Dropped a phantom line at {start:.2f}s: {text!r}")
             continue
