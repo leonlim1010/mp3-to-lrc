@@ -12,3 +12,6 @@ __pycache__/
 # Local media recovery backups and tools
 recovery/
 
+
+# Debug listings of personal music files
+id3_debug.txt

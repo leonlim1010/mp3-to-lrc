@@ -3,6 +3,23 @@
 FastAPI application for MP3-to-LRC transcription, lyric correction, sync
 testing, and ID3 tag management.
 
+## Desktop settings
+
+Set these before starting the desktop version (for example in `run_app.bat`):
+
+| Variable | Default | What it does |
+|---|---|---|
+| `MUSIC_DIR` | your Windows `Music` folder | Folder that holds the MP3 and LRC files |
+| `WHISPER_MODEL` | `small` | Transcription model: `tiny`, `base`, `small`, `medium`, `large-v3` or `large-v3-turbo`. Larger is more accurate but several times slower without a graphics card. The website always uses `large-v3-turbo`. |
+
+## Tests
+
+```
+python -m unittest discover -p "test_*.py"
+```
+
+GitHub runs the same tests on every push to `uat` and `main`.
+
 ## Lyrics screen
 
 The **Lyrics** tab is where a transcription is checked: listen, correct the
@@ -71,7 +88,7 @@ against the UAT Supabase project. Never put production keys in this file.
 
 ### Local music folder
 
-Local mode reads and writes `C:\Users\User\Music`. Set the `MUSIC_DIR`
+Local mode reads and writes your Windows `Music` folder. Set the `MUSIC_DIR`
 environment variable to use another folder, for example when testing.
 
 ### Changing the database

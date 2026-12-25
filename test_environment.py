@@ -36,3 +36,54 @@ class EnvironmentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DesktopSettings(unittest.TestCase):
+    def _fresh_main(self, **env):
+        import importlib
+        import os
+        from unittest import mock
+        clean = {k: v for k, v in os.environ.items()
+                 if k not in ("RENDER", "IS_CLOUD", "MUSIC_DIR", "WHISPER_MODEL", "APP_ENV")}
+        with mock.patch.dict(os.environ, {**clean, **env}, clear=True):
+            return importlib.reload(main)
+
+    def tearDown(self):
+        self._fresh_main()
+
+    def test_music_folder_defaults_to_the_users_own_music_folder(self):
+        from pathlib import Path
+        self.assertEqual(self._fresh_main().MUSIC_DIR, Path.home() / "Music")
+
+    def test_whisper_model_can_be_chosen_and_bad_names_fall_back(self):
+        self.assertEqual(self._fresh_main()._model_size, "small")
+        self.assertEqual(self._fresh_main(WHISPER_MODEL="large-v3")._model_size, "large-v3")
+        self.assertEqual(self._fresh_main(WHISPER_MODEL="../evil")._model_size, "small")
+
+
+class VideoErrors(unittest.TestCase):
+    def test_raw_tool_errors_become_plain_sentences(self):
+        cases = {
+            "ERROR: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed": "secure connection",
+            "ERROR: Unsupported URL: https://example.com": "not a video page",
+            "ERROR: [youtube] abc: Video unavailable": "not available",
+            "ERROR: [youtube] abc: Sign in to confirm you are not a bot": "refused",
+            "": "could not be read",
+        }
+        for raw, expected in cases.items():
+            message = main._friendly_video_error(raw)
+            self.assertIn(expected, message)
+            self.assertNotIn("ERROR", message)
+            self.assertNotIn("yt-dlp", message)
+
+
+class Housekeeping(unittest.TestCase):
+    def test_requirements_are_pinned(self):
+        from pathlib import Path
+        root = Path(main.__file__).parent
+        for name in ("requirements.txt", "requirements-cloud.txt"):
+            for line in (root / name).read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                self.assertTrue("==" in line or line.startswith("yt-dlp>="), f"{name}: {line}")

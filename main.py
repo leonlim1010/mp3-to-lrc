@@ -110,7 +110,8 @@ if IS_CLOUD:
     MUSIC_DIR = Path(tempfile.gettempdir()) / "music_lrc"
     print(f"Running in CLOUD mode. Using Groq API for transcription. Output: {MUSIC_DIR}")
 else:
-    MUSIC_DIR = Path(os.environ.get("MUSIC_DIR") or r"C:\Users\User\Music")
+    # The signed-in Windows user's Music folder unless MUSIC_DIR says otherwise.
+    MUSIC_DIR = Path(os.environ.get("MUSIC_DIR") or (Path.home() / "Music"))
     print(f"Running in LOCAL mode. Using local Whisper. Music directory: {MUSIC_DIR}")
 
 MUSIC_DIR.mkdir(parents=True, exist_ok=True)
@@ -225,7 +226,13 @@ setup_ffmpeg()
 # Local Whisper model — lazy loaded only in LOCAL mode
 # ---------------------------------------------------------------------------
 _model = None
-_model_size = "small"
+# Desktop transcription model. "small" is quick on a normal PC; "medium" or
+# "large-v3" are more accurate but several times slower without a graphics card.
+WHISPER_MODELS = ("tiny", "base", "small", "medium", "large-v3", "large-v3-turbo")
+_model_size = (os.environ.get("WHISPER_MODEL") or "small").strip()
+if _model_size not in WHISPER_MODELS:
+    print(f"WARNING: unknown WHISPER_MODEL '{_model_size}', using 'small'.")
+    _model_size = "small"
 _local_transcribe_lock = threading.Lock()
 
 
@@ -1573,6 +1580,23 @@ def search_metadata(q: str, request: Request):
         raise HTTPException(status_code=502, detail=f"Metadata search failed: {e}")
 
 
+def _friendly_video_error(raw: str) -> str:
+    """Turn a yt-dlp error line into a sentence a user can act on."""
+    text = raw.lower()
+    if "certificate_verify_failed" in text or "ssl" in text:
+        return ("This computer could not make a secure connection to the video site. "
+                "Antivirus or a proxy that inspects web traffic is the usual cause.")
+    if "unsupported url" in text or "is not a valid url" in text:
+        return "This link is not a video page that can be read. Check the link."
+    if "sign in" in text or "confirm you" in text or "login" in text or "private" in text:
+        return "The video site refused this request (it may need sign-in, or the video is private)."
+    if "unavailable" in text or "not available" in text or "404" in text or "removed" in text:
+        return "This video is not available."
+    if "getaddrinfo" in text or "timed out" in text or "connection" in text or "network" in text:
+        return "The video site could not be reached. Check your internet connection and try again."
+    return "The details of this video could not be read. Check the link or fill in the tags by hand."
+
+
 @app.post("/fetch_youtube_meta")
 def fetch_youtube_meta(request: Request, url: str = Form(...)):
     """
@@ -1598,8 +1622,8 @@ def fetch_youtube_meta(request: Request, url: str = Form(...)):
         )
         if result.returncode != 0:
             stderr_lines = result.stderr.strip().splitlines()
-            err = stderr_lines[-1] if stderr_lines else "yt-dlp returned an error"
-            raise HTTPException(status_code=502, detail=err)
+            raise HTTPException(status_code=502, detail=_friendly_video_error(
+                stderr_lines[-1] if stderr_lines else ""))
 
         # yt-dlp may output multiple JSON lines; take the last non-empty one
         json_lines = [l for l in result.stdout.splitlines() if l.strip()]
@@ -1633,10 +1657,12 @@ def fetch_youtube_meta(request: Request, url: str = Form(...)):
     except HTTPException:
         raise
     except subprocess.TimeoutExpired:
-        raise HTTPException(status_code=504, detail="yt-dlp timed out (>30 s). Check your URL.")
+        raise HTTPException(status_code=504, detail=(
+            "The video site took too long to answer. Check the link and try again."))
     except ModuleNotFoundError:
         raise HTTPException(status_code=500, detail="yt-dlp is not installed. Run: pip install yt-dlp")
     except json.JSONDecodeError as e:
-        raise HTTPException(status_code=502, detail=f"Could not parse yt-dlp output: {e}")
+        raise HTTPException(status_code=502, detail=_friendly_video_error(""))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        print(f"Video lookup failed: {e}")
+        raise HTTPException(status_code=500, detail=_friendly_video_error(""))

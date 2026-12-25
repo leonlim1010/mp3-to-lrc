@@ -1,9 +1,14 @@
-fastapi
-uvicorn
-python-multipart
-openai-whisper
-torch
-numpy
-mutagen
-yt-dlp
-groq
+# Desktop dependencies (local Whisper). Versions are pinned to the set this
+# app was tested with; change a number on purpose, then re-run the tests.
+fastapi==0.129.0
+uvicorn==0.40.0
+python-multipart==0.0.22
+openai-whisper==20250625
+torch==2.9.1
+numpy==1.26.4
+mutagen==1.47.0
+groq==1.6.0
+httpx==0.28.1
+# Video sites change often and old yt-dlp versions stop working, so this one
+# is allowed to move forward.
+yt-dlp>=2026.3.17
