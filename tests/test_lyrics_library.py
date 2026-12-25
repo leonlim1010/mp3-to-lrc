@@ -314,6 +314,12 @@ class Page(unittest.TestCase):
         self.assertIn("document.body.dataset.google = 'off'", (static / "auth.js").read_text(encoding="utf-8"))
         self.assertIn('body[data-google="off"] .btn-google', (static / "style.css").read_text(encoding="utf-8"))
 
+    def test_supabase_requests_do_not_wait_for_start_up(self):
+        code = (Path(main.__file__).parent / "static" / "auth.js").read_text(encoding="utf-8")
+        wrapper = code.split("window.fetch = async function", 1)[1]
+        self.assertLess(wrapper.index("!url.startsWith('/')"), wrapper.index("await ready"))
+        self.assertIn("global: { fetch: nativeFetch }", code)
+
     def test_an_expired_email_link_does_not_break_the_session(self):
         code = (Path(main.__file__).parent / "static" / "auth.js").read_text(encoding="utf-8")
         self.assertNotIn("throw new Error(oauthError)", code)

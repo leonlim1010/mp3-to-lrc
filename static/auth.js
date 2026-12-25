@@ -93,6 +93,7 @@
             .catch(() => { /* keep the buttons; signing in still reports its own error */ });
 
         client = window.supabase.createClient(config.supabase_url, config.supabase_key, {
+            global: { fetch: nativeFetch },
             auth: {
                 persistSession: true,
                 autoRefreshToken: true,
@@ -167,7 +168,9 @@
     window.authReady = ready;
     window.fetch = async function (input, init = {}) {
         const url = typeof input === 'string' ? input : input.url;
-        if (url === '/api/config') return nativeFetch(input, init);
+        // Only requests to this site wait for the session. Supabase's own
+        // requests must go straight out: start-up is waiting for them.
+        if (url === '/api/config' || !url.startsWith('/')) return nativeFetch(input, init);
         await ready;
         const headers = new Headers(init.headers || (input instanceof Request ? input.headers : undefined));
         if (session && session.access_token && url.startsWith('/')) {
