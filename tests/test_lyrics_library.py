@@ -388,3 +388,11 @@ class StampTargetAndMusicFolder(unittest.TestCase):
 
     def test_the_folder_picker_is_hidden_on_the_desktop_version(self):
         self.assertIn("els.folderPick.hidden = !cloud", self.js)
+
+    def test_the_audio_name_is_not_squeezed_out_by_the_two_buttons(self):
+        import os
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        css = open(os.path.join(root, "static", "style.css"), encoding="utf-8").read()
+        row = css.split(".ly-audio-row {", 1)[1].split("}", 1)[0]
+        self.assertIn("flex-wrap: wrap", row)
+        self.assertIn("flex: 1 1 12rem", css.split(".ly-audio-name {", 1)[1].split("}", 1)[0])
