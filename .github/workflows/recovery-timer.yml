@@ -1,0 +1,17 @@
+name: Supabase recovery timer
+on:
+  schedule:
+    - cron: '5-59/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  recovery:
+    if: github.repository == 'leonlim1010/mp3-to-lrc' && github.ref == 'refs/heads/main' && github.event.repository.private == false
+    uses: ./.github/workflows/supabase-recovery.yml
+    with:
+      # Manual runs inspect only. The called workflow independently checks
+      # the original trigger and the repository switch before any restore.
+      mode: inspect

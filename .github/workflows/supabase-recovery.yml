@@ -1,8 +1,10 @@
 name: Supabase recovery
 on:
-  schedule:
-    # Stagger away from the top of the hour. Runs at :13, :28, :43 and :58 UTC.
-    - cron: '13,28,43,58 * * * *'
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       mode:
@@ -25,7 +27,8 @@ jobs:
       github.repository == 'leonlim1010/mp3-to-lrc' &&
       github.ref == 'refs/heads/main' &&
       github.event.repository.private == false &&
-      (github.event_name == 'workflow_dispatch' || vars.SUPABASE_RECOVERY_ENABLED == 'true')
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'schedule' && vars.SUPABASE_RECOVERY_ENABLED == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 9
     environment:
