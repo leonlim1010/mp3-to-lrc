@@ -87,3 +87,11 @@ class Housekeeping(unittest.TestCase):
                 if not line or line.startswith("#"):
                     continue
                 self.assertTrue("==" in line or line.startswith("yt-dlp>="), f"{name}: {line}")
+
+
+class PageCaching(unittest.TestCase):
+    def test_page_is_rechecked_on_every_visit(self):
+        from fastapi.testclient import TestClient
+        response = TestClient(main.app).get("/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers.get("cache-control"), "no-cache")

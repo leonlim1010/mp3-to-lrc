@@ -513,7 +513,9 @@ async def read_index():
     index_file = STATIC_DIR / "index.html"
     if not index_file.exists():
         raise HTTPException(status_code=404, detail=f"index.html not found at {index_file}")
-    return FileResponse(index_file)
+    # The page names its scripts by version, so it must be re-checked on every
+    # visit: otherwise a browser keeps showing the previous release for a while.
+    return FileResponse(index_file, headers={"Cache-Control": "no-cache"})
 
 
 @app.post("/transcribe")
