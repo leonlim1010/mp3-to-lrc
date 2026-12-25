@@ -314,6 +314,11 @@ class Page(unittest.TestCase):
         self.assertIn("document.body.dataset.google = 'off'", (static / "auth.js").read_text(encoding="utf-8"))
         self.assertIn('body[data-google="off"] .btn-google', (static / "style.css").read_text(encoding="utf-8"))
 
+    def test_an_expired_email_link_does_not_break_the_session(self):
+        code = (Path(main.__file__).parent / "static" / "auth.js").read_text(encoding="utf-8")
+        self.assertNotIn("throw new Error(oauthError)", code)
+        self.assertIn("That email link has expired or was already used", code)
+
     def test_tag_download_saves_the_fields_first(self):
         code = (Path(main.__file__).parent / "static" / "script.js").read_text(encoding="utf-8")
         body = code.split("async function downloadTaggedMp3()", 1)[1].split("\nasync function ", 1)[0]

@@ -121,13 +121,13 @@
             }
         });
 
-        if (authCallback) {
+        // An emailed link that expired or was already used comes back with an
+        // error. Carry on with the normal session and explain what happened.
+        const linkProblem = authCallback ? callbackError() : '';
+        if (authCallback && linkProblem) {
+            clearAuthCallbackUrl();
+        } else if (authCallback) {
             document.getElementById('account-status').textContent = 'Completing sign-in...';
-            const oauthError = callbackError();
-            if (oauthError) {
-                clearAuthCallbackUrl();
-                throw new Error(oauthError);
-            }
             const callbackResult = await withTimeout(callbackSession, 30000, 'Account link completion');
             session = callbackResult.session;
             clearAuthCallbackUrl();
@@ -148,7 +148,13 @@
             session = anonymous.data.session;
         }
         updateAccountUi(session.user, true);
-        if (needsPassword(session.user)) showPasswordForm();
+        if (linkProblem) {
+            const expired = /expired|invalid|denied/i.test(linkProblem);
+            window.openAccountModal();
+            showAuthMessage(expired
+                ? 'That email link has expired or was already used. Ask for a new one below.'
+                : `The link could not be completed: ${linkProblem}`, true);
+        } else if (needsPassword(session.user)) showPasswordForm();
     })().catch(error => {
         // A created client can still perform Google/email login even when
         // automatic guest restoration failed. Only configuration/SDK failures
