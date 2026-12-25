@@ -355,3 +355,36 @@ class Page(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StampTargetAndMusicFolder(unittest.TestCase):
+    """Editing a line's words must not choose what gets stamped; audio can be matched in bulk."""
+
+    @classmethod
+    def setUpClass(cls):
+        import os
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        read = lambda name: open(os.path.join(root, "static", name), encoding="utf-8").read()
+        cls.js, cls.html = read("lyrics.js"), read("index.html")
+
+    def test_focusing_or_clicking_the_words_does_not_move_the_stamp_target(self):
+        self.assertNotIn("addEventListener('focusin'", self.js)
+        click = self.js.split("els.rows.addEventListener('click'", 1)[1].split("});", 1)[0]
+        self.assertIn("contains('ly-time')", click)
+        self.assertNotIn("contains('ly-text')", click)
+        play_branch = click.split("contains('ly-play')", 1)[1].split("} else if", 1)[0]
+        self.assertNotIn("setTarget", play_branch)
+
+    def test_the_target_can_be_chosen_from_the_line_menu(self):
+        self.assertIn('data-act="target"', self.html)
+        self.assertIn("action === 'target'", self.js)
+
+    def test_the_music_folder_picker_keeps_files_on_the_device(self):
+        self.assertIn('id="ly-folder-input"', self.html)
+        handler = self.js.split("els.folderInput.addEventListener('change'", 1)[1].split("function loadAudioFor", 1)[0]
+        self.assertIn("sessionAudioFiles.set(audioKey(file.name), file)", handler)
+        for sender in ("fetch(", "api(", "FormData", "XMLHttpRequest"):
+            self.assertNotIn(sender, handler)
+
+    def test_the_folder_picker_is_hidden_on_the_desktop_version(self):
+        self.assertIn("els.folderPick.hidden = !cloud", self.js)

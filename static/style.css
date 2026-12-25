@@ -1929,6 +1929,12 @@ body {
     border-color: var(--accent); box-shadow: 0 0 0 2px rgba(79, 172, 254, 0.18);
 }
 .ly-row.is-active .ly-text { font-weight: 600; }
+/* The next line to stamp is marked on its time box, apart from the playing line. */
+.ly-row.is-target .ly-time, .ly-key-target {
+    color: #fff; background: rgba(164, 128, 242, 0.55); border-color: rgba(190, 160, 255, 0.95); font-weight: 700;
+}
+.ly-key-target { padding: 0 0.3rem; border-radius: 4px; border: 1px solid; white-space: nowrap; }
+.ly-time { cursor: pointer; }
 
 .ly-stamp-bar {
     display: flex; align-items: center; gap: 0.85rem; flex-shrink: 0;
