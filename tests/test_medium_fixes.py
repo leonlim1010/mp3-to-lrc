@@ -146,3 +146,25 @@ class PhantomLines(unittest.TestCase):
     def test_ordinary_last_line_is_kept(self):
         segments = [{"start": 29.9, "text": "come home"}]
         self.assertEqual(len(main._drop_phantom_segments(segments, 30.8)), 1)
+
+
+class LineStarts(unittest.TestCase):
+    """A line should start where its first word is sung, not at 0:00 of an intro."""
+
+    def test_first_line_after_an_intro_moves_to_its_first_word(self):
+        segments = [{"start": 0.0, "end": 27.0, "text": "first"}, {"start": 27.8, "end": 31.0, "text": "second"}]
+        result = main._start_lines_at_first_word(segments, [23.6, 24.1, 25.0, 27.9, 28.5])
+        self.assertEqual([s["start"] for s in result], [23.6, 27.8])
+
+    def test_a_start_never_moves_earlier_or_into_another_line(self):
+        segments = [{"start": 10.0, "end": 12.0, "text": "a"}, {"start": 12.0, "end": 15.0, "text": "b"}]
+        result = main._start_lines_at_first_word(segments, [2.0, 10.1, 13.5])
+        self.assertEqual([s["start"] for s in result], [10.0, 13.5])
+
+    def test_without_word_timing_nothing_changes(self):
+        segments = [{"start": 0.0, "end": 5.0, "text": "a"}]
+        self.assertEqual(main._start_lines_at_first_word(segments, [])[0]["start"], 0.0)
+
+    def test_a_line_with_no_words_of_its_own_keeps_its_start(self):
+        segments = [{"start": 0.0, "end": 5.0, "text": "a"}, {"start": 5.0, "end": 9.0, "text": "b"}]
+        self.assertEqual([s["start"] for s in main._start_lines_at_first_word(segments, [6.0])], [0.0, 6.0])

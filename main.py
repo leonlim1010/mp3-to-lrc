@@ -287,12 +287,14 @@ def transcribe_audio(tmp_path: str) -> list:
                     file=(os.path.basename(tmp_path), audio_file),
                     model="whisper-large-v3-turbo",
                     response_format="verbose_json",
-                    timestamp_granularities=["segment"]
+                    timestamp_granularities=["word", "segment"]
                 )
             if isinstance(transcription, dict):
                 segments = transcription.get("segments", [])
+                words = transcription.get("words", [])
             else:
                 segments = getattr(transcription, "segments", None) or []
+                words = getattr(transcription, "words", None) or []
             print(f"Groq transcription complete. Got {len(segments)} segments.")
 
             def _get_val(obj, key):
@@ -307,11 +309,13 @@ def transcribe_audio(tmp_path: str) -> list:
                 if start_val is not None:
                     parsed_segments.append({
                         "start": float(start_val),
+                        "end": _get_val(s, "end"),
                         "text": str(text_val or "").strip(),
                         "no_speech_prob": _get_val(s, "no_speech_prob"),
                     })
 
-            return parsed_segments
+            word_starts = [float(_get_val(w, "start")) for w in words if _get_val(w, "start") is not None]
+            return _start_lines_at_first_word(parsed_segments, word_starts)
         except HTTPException:
             raise
         except Exception as e:
@@ -322,8 +326,36 @@ def transcribe_audio(tmp_path: str) -> list:
         with _local_transcribe_lock:
             model = get_local_model()
             is_cuda = getattr(model, "device", None) and getattr(model.device, "type", "") == "cuda"
-            result = model.transcribe(tmp_path, word_timestamps=False, fp16=is_cuda)
+            # Word timing makes each line start where its first word is sung.
+            result = model.transcribe(tmp_path, word_timestamps=True, fp16=is_cuda)
         return result.get("segments", [])
+
+
+def _start_lines_at_first_word(segments: list, word_starts: list) -> list:
+    """Move each line's start to where its first word is actually sung.
+
+    The model stamps a line from the start of its listening window, so the
+    first line of a song with an instrumental intro lands at 0:00. Word
+    timing is tighter. A start only ever moves later, and stays inside its
+    own line.
+    """
+    if not word_starts:
+        return segments
+    word_starts = sorted(word_starts)
+    position = 0
+    for index, segment in enumerate(segments):
+        start = float(segment["start"])
+        end = segment.get("end")
+        if end is None:
+            end = segments[index + 1]["start"] if index + 1 < len(segments) else float("inf")
+        while position < len(word_starts) and word_starts[position] < start - 0.05:
+            position += 1
+        if position < len(word_starts) and word_starts[position] < float(end):
+            if word_starts[position] > start + 0.3:
+                segment["start"] = word_starts[position]
+        while position < len(word_starts) and word_starts[position] < float(end):
+            position += 1
+    return segments
 
 
 # Phrases speech models invent over music or silence where nobody is singing.
