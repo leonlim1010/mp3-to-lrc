@@ -372,7 +372,7 @@ _PHANTOM_PHRASES = {
 # Credits and captions the model copies from video subtitles it was trained on.
 # They are never lyrics, so one at the very start or end of a song is dropped.
 _PHANTOM_CREDIT = re.compile(
-    r"^\s*(?:[作填]?[词詞]|作?曲|[编編]曲|演唱|[监監]制|制作人|製作人)+\s*[:：\s]"
+    r"^\s*(?:(?:[作填]?[词詞]|作?曲|[编編]曲|演唱|[监監]制|[制製]作人)[・·/、,，&]*)+\s*[:：\s]"
     r"|字幕|独播|獨播|[剧劇][场場]|[订訂][阅閱]|点赞|點贊|打赏|明镜"
     r"|자막|구독|시청해\s*주셔서"
     r"|ご視聴|チャンネル登録"
