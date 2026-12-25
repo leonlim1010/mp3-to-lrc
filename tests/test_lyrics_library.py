@@ -309,6 +309,11 @@ class Page(unittest.TestCase):
             self.assertNotRegex(code, r"(?<![\w.])(alert|confirm|prompt)\(")
             self.assertNotIn("/save_modified", code)
 
+    def test_google_buttons_hide_where_google_sign_in_is_off(self):
+        static = Path(main.__file__).parent / "static"
+        self.assertIn("document.body.dataset.google = 'off'", (static / "auth.js").read_text(encoding="utf-8"))
+        self.assertIn('body[data-google="off"] .btn-google', (static / "style.css").read_text(encoding="utf-8"))
+
     def test_tag_download_saves_the_fields_first(self):
         code = (Path(main.__file__).parent / "static" / "script.js").read_text(encoding="utf-8")
         body = code.split("async function downloadTaggedMp3()", 1)[1].split("\nasync function ", 1)[0]

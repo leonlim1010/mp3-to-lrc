@@ -2013,3 +2013,6 @@ body {
 }
 
 .lrc-file-when { color: var(--text-muted); font-size: 0.74rem; }
+
+body[data-google="off"] .btn-google,
+body[data-google="off"] .btn-google + .modal-divider { display: none; }

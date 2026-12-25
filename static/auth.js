@@ -83,6 +83,15 @@
             updateAccountUi(null, false);
             return;
         }
+        // Hide the Google buttons where this site's Supabase project has no
+        // Google sign-in, so nobody lands on a raw provider error page.
+        nativeFetch(`${config.supabase_url}/auth/v1/settings`, { headers: { apikey: config.supabase_key } })
+            .then(response => (response.ok ? response.json() : null))
+            .then(settings => {
+                if (settings?.external && !settings.external.google) document.body.dataset.google = 'off';
+            })
+            .catch(() => { /* keep the buttons; signing in still reports its own error */ });
+
         client = window.supabase.createClient(config.supabase_url, config.supabase_key, {
             auth: {
                 persistSession: true,
