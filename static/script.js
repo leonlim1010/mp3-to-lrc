@@ -448,7 +448,11 @@ async function transcribeAll() {
         } catch (err) {
             console.error(err);
             item.state = 'error';
-            refreshQueueItem(item, err.message);
+            // Guests also share an allowance per network, which the usage card cannot show.
+            const shared = /limit reached for this network/i.test(err.message);
+            refreshQueueItem(item, shared
+                ? 'Guests on this network have used today’s shared allowance. Sign in for your own, or try again after the daily reset.'
+                : err.message);
             // No point sending the rest once today's allowance is used up.
             if (/limit reached/i.test(err.message)) stopReason = 'Not sent: today’s limit was reached.';
         }
