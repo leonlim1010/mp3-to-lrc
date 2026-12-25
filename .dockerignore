@@ -1,11 +1,15 @@
+# Not needed inside the website's container
+.git
+.gitignore
+.github/
+.venv/
+venv/
 __pycache__/
 *.pyc
 *.pyo
 *.pyd
-.git
-.gitignore
-test_*.py
-test_*.mp3
+tests/
+recovery/
 id3_debug.txt
 *.bat
 .env

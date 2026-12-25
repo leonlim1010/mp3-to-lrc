@@ -3,6 +3,24 @@
 FastAPI application for MP3-to-LRC transcription, lyric correction, sync
 testing, and ID3 tag management.
 
+## Project layout
+
+```
+main.py                  the server: transcription, lyrics, tags
+cloud_store.py           talks to Supabase (accounts and saved lyrics)
+bilibili_metadata.py     reads song details from Bilibili pages
+static/                  the web page: index.html, style.css and scripts
+tests/                   automated tests and a one-second test clip
+supabase_schema.sql      database setup, run in the Supabase SQL Editor
+Dockerfile               how Render builds the website
+requirements-cloud.txt   packages for the website
+requirements.txt         packages for the desktop version
+run_app.bat              start the desktop version
+run_uat_local.bat        run the website version on this PC with UAT keys
+.env.uat.example         template for the keys run_uat_local.bat needs
+.github/workflows/       runs the tests on every push
+```
+
 ## Desktop settings
 
 Set these before starting the desktop version (for example in `run_app.bat`):
@@ -15,7 +33,7 @@ Set these before starting the desktop version (for example in `run_app.bat`):
 ## Tests
 
 ```
-python -m unittest discover -p "test_*.py"
+python -m unittest discover -s tests -t .
 ```
 
 GitHub runs the same tests on every push to `uat` and `main`.

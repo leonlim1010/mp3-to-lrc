@@ -72,7 +72,7 @@ class TagSavingTests(unittest.TestCase):
             self.assertEqual(list(Path(self.directory.name).iterdir()), [])
 
     def test_valid_mp3_preserves_audio_and_cover_lifecycle(self):
-        shutil.copyfile(Path(main.BASE_DIR) / "test_1s.mp3", self.path)
+        shutil.copyfile(Path(__file__).with_name("test_1s.mp3"), self.path)
         before = self.path.read_bytes()
         offset = ID3(self.path).size if before.startswith(b"ID3") else 0
         self.write(self.cover)
@@ -84,7 +84,7 @@ class TagSavingTests(unittest.TestCase):
         self.assertEqual(ID3(self.path).getall("APIC"), [])
 
     def test_local_save_endpoint(self):
-        shutil.copyfile(Path(main.BASE_DIR) / "test_1s.mp3", self.path)
+        shutil.copyfile(Path(__file__).with_name("test_1s.mp3"), self.path)
         with patch.object(main, "MUSIC_DIR", self.path.parent):
             result = main.update_tags(
                 filename=self.path.name, title="Title", artist="Artist", album="",
@@ -94,7 +94,7 @@ class TagSavingTests(unittest.TestCase):
         self.assertEqual(str(ID3(self.path)["TIT2"]), "Title")
 
     def test_uploaded_save_endpoint(self):
-        shutil.copyfile(Path(main.BASE_DIR) / "test_1s.mp3", self.path)
+        shutil.copyfile(Path(__file__).with_name("test_1s.mp3"), self.path)
         record = {"path": str(self.path), "filename": "song.mp3"}
         with patch.object(main.cloud_store, "identity", return_value=object()), \
                 patch.object(main, "_tag_token_record", return_value=record):
