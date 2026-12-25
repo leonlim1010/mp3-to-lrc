@@ -482,7 +482,7 @@ async def read_index():
 
 
 @app.post("/transcribe")
-def transcribe(request: Request, audio_file: UploadFile = File(...)):
+def transcribe(request: Request, audio_file: UploadFile = File(...), replace: str = Form("")):
     """
     Transcribe a single MP3 file with Whisper.
     Saves the resulting LRC to MUSIC_DIR/<stem>.lrc
@@ -495,6 +495,14 @@ def transcribe(request: Request, audio_file: UploadFile = File(...)):
     stem = Path(audio_file.filename).stem
     lrc_filename = f"{stem}.lrc"
     lrc_path = MUSIC_DIR / lrc_filename
+
+    # Desktop: the song keeps one LRC file. Never let a new transcription
+    # silently replace words and timing the user has already fixed.
+    if (not who and not replace and lrc_path.exists()
+            and _display_status(lrc_filename, _local_statuses().get(lrc_filename)) != "draft"):
+        raise HTTPException(status_code=409, detail=(
+            f"{lrc_filename} already has lyrics you corrected. "
+            "Transcribing again would replace them."))
 
     tmp_path = None
     try:

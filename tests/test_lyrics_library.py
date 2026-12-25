@@ -201,13 +201,32 @@ class LocalLibrary(BaseCase):
                 self.assertEqual(response.status_code, 400, body)
         self.assertFalse((Path(self.tmp.name) / "evil.lrc").exists())
 
-    def test_a_new_transcription_starts_again_as_a_draft(self):
+    def test_a_new_transcription_never_silently_replaces_corrected_lyrics(self):
+        self.write("song.lrc", "[00:01.00] a")
+        self.client.put("/api/lyrics/song.lrc", json={"lines": LINES, "status": "synced"})
+        kept = (self.music / "song.lrc").read_text(encoding="utf-8")
+        self.patch(main, "transcribe_audio", lambda _p: [{"start": 0.0, "text": "fresh"}])
+        mp3 = Path(__file__).with_name("test_1s.mp3").read_bytes()
+        refused = self.client.post("/transcribe", files={"audio_file": ("song.mp3", mp3, "audio/mpeg")})
+        self.assertEqual(refused.status_code, 409)
+        self.assertEqual((self.music / "song.lrc").read_text(encoding="utf-8"), kept)
+
+    def test_a_draft_can_be_transcribed_again_without_asking(self):
+        self.write("song.lrc", "[00:01.00] a")
+        self.patch(main, "transcribe_audio", lambda _p: [{"start": 0.0, "text": "fresh"}])
+        mp3 = Path(__file__).with_name("test_1s.mp3").read_bytes()
+        self.assertEqual(self.client.post(
+            "/transcribe", files={"audio_file": ("song.mp3", mp3, "audio/mpeg")}).status_code, 200)
+        self.assertIn("fresh", (self.music / "song.lrc").read_text(encoding="utf-8"))
+
+    def test_a_confirmed_new_transcription_starts_again_as_a_draft(self):
         self.write("song.lrc", "[00:01.00] a")
         self.client.put("/api/lyrics/song.lrc", json={"lines": LINES, "status": "synced"})
         self.patch(main, "transcribe_audio", lambda _p: [{"start": 0.0, "text": "fresh"}])
         mp3 = Path(__file__).with_name("test_1s.mp3").read_bytes()
         self.assertEqual(self.client.post(
-            "/transcribe", files={"audio_file": ("song.mp3", mp3, "audio/mpeg")}).status_code, 200)
+            "/transcribe", files={"audio_file": ("song.mp3", mp3, "audio/mpeg")},
+            data={"replace": "1"}).status_code, 200)
         data = self.client.get("/api/lyrics/song.lrc").json()
         self.assertEqual((data["status"], data["has_original"]), ("draft", False))
 
@@ -289,6 +308,23 @@ class Page(unittest.TestCase):
             code = (static / script).read_text(encoding="utf-8")
             self.assertNotRegex(code, r"(?<![\w.])(alert|confirm|prompt)\(")
             self.assertNotIn("/save_modified", code)
+
+    def test_scripts_call_no_function_that_was_removed(self):
+        import re
+        static = Path(main.__file__).parent / "static"
+        code = "\n".join((static / name).read_text(encoding="utf-8")
+                         for name in ("auth.js", "script.js", "lyrics.js"))
+        defined = set(re.findall(r"function\s+([A-Za-z_$][\w$]*)", code))
+        defined |= set(re.findall(r"(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=", code))
+        defined |= set(re.findall(r"window\.([A-Za-z_$][\w$]*)\s*=", code))
+        html = (static / "index.html").read_text(encoding="utf-8")
+        for handler in set(re.findall(r'on(?:click|change|input)="([A-Za-z_$][\w$]*)\(', html)):
+            self.assertIn(handler, defined, handler)
+        for helper in ("revealMobileWorkspace", "escHtml", "toast", "askConfirm", "switchTab"):
+            self.assertIn(helper, defined, helper)
+        ids = set(re.findall(r'id="([^"]+)"', html))
+        used = set(re.findall(r"getElementById\('([^'`$]+)'\)", code)) | set(re.findall(r"\$\('([^']+)'\)", code))
+        self.assertEqual(sorted(used - ids), [])
 
 
 if __name__ == "__main__":

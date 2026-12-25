@@ -50,15 +50,18 @@ function askConfirm(message, okLabel = 'OK') {
         const finish = answer => {
             ok.removeEventListener('click', yes);
             cancel.removeEventListener('click', no);
-            dialog.removeEventListener('close', no);
+            dialog.removeEventListener('close', closed);
             if (dialog.open) dialog.close();
             resolve(answer);
         };
         const yes = () => finish(true);
         const no = () => finish(false);
+        // A dialog reports "closed" a moment after it closes. Ignore a late
+        // report from the previous question while this one is on screen.
+        const closed = () => { if (!dialog.open) finish(false); };
         ok.addEventListener('click', yes);
         cancel.addEventListener('click', no);
-        dialog.addEventListener('close', no);
+        dialog.addEventListener('close', closed);
         dialog.showModal();
         cancel.focus();
     });
@@ -370,8 +373,35 @@ function clearQueue() {
 // ---------------------------------------------------------------------------
 async function transcribeAll() {
     if (queueRunning) return;
-    const todo = queue.filter(isQueueItemReady);
+    let todo = queue.filter(isQueueItemReady);
     if (!todo.length) return;
+
+    // Desktop: a song keeps one LRC file, so transcribing it again would
+    // replace words and timing the user already fixed. Ask first.
+    if (!window.appConfig?.cloud) {
+        let existing = [];
+        try {
+            existing = (await (await fetch('/api/lyrics', { cache: 'no-store' })).json()).files || [];
+        } catch (problem) { /* the server refuses below if it matters */ }
+        const worked = new Map(existing.filter(f => f.status !== 'draft').map(f => [f.name.toLowerCase(), f]));
+        const clash = todo.filter(item => worked.has(item.file.name.replace(/\.mp3$/i, '.lrc').toLowerCase()));
+        if (clash.length) {
+            const names = clash.slice(0, 3).map(item => item.file.name.replace(/\.mp3$/i, '.lrc')).join(', ');
+            const replace = await askConfirm(
+                `${clash.length === 1 ? 'This song already has' : `${clash.length} songs already have`} ` +
+                `lyrics you corrected (${names}${clash.length > 3 ? '…' : ''}). ` +
+                'Transcribing again replaces them with a new draft.', 'Replace them');
+            clash.forEach(item => {
+                item.replace = replace;
+                if (!replace) {
+                    item.state = 'skipped';
+                    refreshQueueItem(item, 'Not sent: your corrected lyrics were kept.');
+                }
+            });
+            if (!replace) todo = todo.filter(item => !clash.includes(item));
+            if (!todo.length) { updateQueueSummary(); return; }
+        }
+    }
 
     queueRunning = true;
     transcribeBtn.disabled = true;
@@ -396,6 +426,7 @@ async function transcribeAll() {
         try {
             const formData = new FormData();
             formData.append('audio_file', item.file);
+            if (item.replace) formData.append('replace', '1');
 
             const res = await fetch('/transcribe', { method: 'POST', body: formData });
             if (!res.ok) {
@@ -431,6 +462,14 @@ async function transcribeAll() {
 // ---------------------------------------------------------------------------
 function escHtml(str) {
     return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+/** On a phone the editor sits below the file list, so bring it into view. */
+function revealMobileWorkspace(element) {
+    if (!element || !window.matchMedia('(max-width: 800px)').matches) return;
+    window.requestAnimationFrame(() => {
+        element.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
 }
 
 // ---------------------------------------------------------------------------

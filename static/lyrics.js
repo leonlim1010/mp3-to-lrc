@@ -82,6 +82,13 @@
 
     const isDirty = () => Boolean(state.current) && JSON.stringify(state.lines) !== state.saved;
 
+    /** True when the line times differ from the saved file (not just the words). */
+    function timingDiffers() {
+        const saved = JSON.parse(state.saved);
+        return saved.length !== state.lines.length
+            || saved.some((line, index) => line.seconds !== state.lines[index].seconds);
+    }
+
     // ------------------------------------------------------------ file library
     async function loadList() {
         try {
@@ -115,6 +122,8 @@
             els.list.replaceChildren(emptyNote('No files match your search.'));
             return;
         }
+        const counts = new Map();
+        state.files.forEach(file => counts.set(file.name, (counts.get(file.name) || 0) + 1));
         els.list.replaceChildren(...shown.map((file, index) => {
             const button = document.createElement('button');
             button.type = 'button';
@@ -125,6 +134,13 @@
             const name = document.createElement('span');
             name.className = 'lrc-file-name';
             name.textContent = file.name;
+            if (counts.get(file.name) > 1 && file.updated_at) {
+                const when = document.createElement('small');
+                when.className = 'lrc-file-when';
+                when.textContent = new Date(file.updated_at).toLocaleString([], {
+                    day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+                name.append(document.createElement('br'), when);
+            }
             const chip = document.createElement('span');
             chip.className = `status-chip chip-${file.status}`;
             chip.textContent = STATUS_LABEL[file.status] || file.status;
@@ -136,6 +152,8 @@
 
     async function openFile(id) {
         if (state.opening) return;
+        // Clicking the open file again must not throw away unsaved edits.
+        if (state.current && state.current.id === id && isDirty()) return;
         if (state.current && state.current.id !== id && isDirty()) {
             const discard = await askConfirm(
                 `Discard your unsaved changes to ${state.current.name}?`, 'Discard changes');
@@ -340,7 +358,7 @@
             row.classList.toggle('is-active', index === state.active);
             row.classList.toggle('is-target', index === state.target);
             row.classList.toggle('is-out-of-order', line.seconds < previous);
-            previous = line.seconds;
+            previous = Math.max(previous, line.seconds);
             const time = row.children[1];
             if (document.activeElement !== time) time.value = formatTime(line.seconds);
         }
@@ -458,6 +476,7 @@
         } else if (event.target.classList.contains('ly-play')) {
             setTarget(index);
             playFrom(index);
+            event.target.blur();      // so Enter stamps instead of pressing Play again
         } else if (event.target.classList.contains('ly-more')) {
             event.stopPropagation();
             if (state.menuIndex === index) closeMenu(); else openMenu(index, event.target);
@@ -591,8 +610,8 @@
     function refreshStampLabel() {
         const index = state.target;
         const clock = state.hasAudio ? ` at ${formatClock(els.audio.currentTime)}` : '';
-        els.stamp.textContent = index < state.lines.length
-            ? `🎯 Stamp line ${index + 1}${clock}`
+        els.stamp.textContent = !state.lines.length ? '🎯 Add a line first'
+            : index < state.lines.length ? `🎯 Stamp line ${index + 1}${clock}`
             : '🎯 All lines stamped';
     }
 
@@ -604,7 +623,8 @@
         }
         const index = state.target;
         if (index >= state.lines.length) {
-            toast('Every line is stamped. Click a line to stamp it again.', 'info');
+            toast(state.lines.length ? 'Every line is stamped. Click a line to stamp it again.'
+                : 'There are no lines yet. Press Add line, or Paste full lyrics.', 'info');
             return;
         }
         change(() => {
@@ -695,7 +715,7 @@
     // ------------------------------------------------- save, revert, download
     async function save() {
         if (!state.current || !isDirty()) return;
-        const status = state.timingChanged || state.current.status === 'synced' ? 'synced' : 'corrected';
+        const status = timingDiffers() || state.current.status === 'synced' ? 'synced' : 'corrected';
         els.save.disabled = true;
         els.save.textContent = 'Saving…';
         try {
