@@ -309,6 +309,16 @@ class Page(unittest.TestCase):
             self.assertNotRegex(code, r"(?<![\w.])(alert|confirm|prompt)\(")
             self.assertNotIn("/save_modified", code)
 
+    def test_tag_download_saves_the_fields_first(self):
+        code = (Path(main.__file__).parent / "static" / "script.js").read_text(encoding="utf-8")
+        body = code.split("async function downloadTaggedMp3()", 1)[1].split("\nasync function ", 1)[0]
+        self.assertLess(body.index("await saveTags()"), body.index("/download?filename="))
+
+    def test_queue_does_not_upload_once_the_daily_limit_is_used(self):
+        code = (Path(main.__file__).parent / "static" / "script.js").read_text(encoding="utf-8")
+        self.assertIn("window.lastUsage?.remaining === 0", code)
+        self.assertIn("item.result.usage?.remaining === 0", code)
+
     def test_scripts_call_no_function_that_was_removed(self):
         import re
         static = Path(main.__file__).parent / "static"

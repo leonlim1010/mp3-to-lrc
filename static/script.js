@@ -376,6 +376,12 @@ async function transcribeAll() {
     let todo = queue.filter(isQueueItemReady);
     if (!todo.length) return;
 
+    // Website: nothing left today, so do not upload anything just to be refused.
+    if (window.appConfig?.cloud && window.lastUsage?.remaining === 0) {
+        toast('Today’s transcriptions are used up. Your files stay in the list; try again after the daily reset.', 'info');
+        return;
+    }
+
     // Desktop: a song keeps one LRC file, so transcribing it again would
     // replace words and timing the user already fixed. Ask first.
     if (!window.appConfig?.cloud) {
@@ -435,7 +441,10 @@ async function transcribeAll() {
             }
             item.result = await res.json();
             item.state = 'done';
-            refreshQueueItem(item, `Saved as ${item.result.filename} · ${item.result.lines_count} lines`);
+            const count = item.result.lines_count;
+            refreshQueueItem(item, `Saved as ${item.result.filename} · ${count} line${count === 1 ? '' : 's'}`);
+            // That was the last one for today: keep the rest instead of sending them to be refused.
+            if (item.result.usage?.remaining === 0) stopReason = 'Not sent: today’s limit was reached.';
         } catch (err) {
             console.error(err);
             item.state = 'error';
@@ -762,8 +771,10 @@ function removeCover() {
 }
 
 // --- Save Tags ---
+/** Saves the tag fields. Resolves true when they were saved. */
 async function saveTags() {
-    if (!tagCurrentFile) return;
+    if (!tagCurrentFile) return false;
+    let saved = false;
     tagsSaveBtn.disabled = true;
     tagsSaveBtn.textContent = '💾 Saving...';
     setTagsStatus('', '');
@@ -793,6 +804,7 @@ async function saveTags() {
             throw new Error(err.detail);
         }
         setTagsStatus('✓ Tags saved successfully!', 'success');
+        saved = true;
         if (tagCurrentToken && tagUploadedData) {
             Object.assign(tagUploadedData, {
                 filename: tagCurrentFile,
@@ -808,6 +820,7 @@ async function saveTags() {
         tagsSaveBtn.disabled = false;
         tagsSaveBtn.textContent = '💾 Save Tags';
     }
+    return saved;
 }
 
 // --- Rename File ---
@@ -862,6 +875,8 @@ async function downloadTaggedMp3() {
     if (!tagCurrentToken) {
         return toast('Choose an MP3 from your device first.', 'info');
     }
+    // The download must carry what is on screen, even if Save was not pressed.
+    if (!(await saveTags())) return;
     const button = document.getElementById('tags-download-btn');
     button.disabled = true;
     try {
