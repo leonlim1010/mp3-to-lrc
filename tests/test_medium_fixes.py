@@ -123,6 +123,26 @@ class PhantomLines(unittest.TestCase):
                     {"start": 60.0, "text": "Thank you", "no_speech_prob": 0.05}]
         self.assertEqual(len(main._drop_phantom_segments(segments, 200)), 3)
 
+    def test_made_up_credits_and_captions_at_the_edges_are_dropped(self):
+        segments = [{"start": 0.0, "text": "詞曲 李宗盛"},
+                    {"start": 23.7, "text": "first sung line"},
+                    {"start": 229.0, "text": "last sung line"},
+                    {"start": 241.6, "text": "优优独播剧场——YoYo Television Series Exclusive"}]
+        self.assertEqual([s["text"] for s in main._drop_phantom_segments(segments, 249)],
+                         ["first sung line", "last sung line"])
+        korean = [{"start": 202.0, "text": "노래 가사"}, {"start": 219.0, "text": "한글자막 by 한효정"}]
+        self.assertEqual(len(main._drop_phantom_segments(korean, 221)), 1)
+        english = [{"start": 1.0, "text": "real line"}, {"start": 200.0, "text": "Subtitles by the Amara.org community"}]
+        self.assertEqual(len(main._drop_phantom_segments(english, 205)), 1)
+
+    def test_a_credit_like_line_in_the_middle_is_kept(self):
+        segments = [{"start": 1.0, "text": "a"}, {"start": 50.0, "text": "Please subscribe to my heart"},
+                    {"start": 90.0, "text": "b"}]
+        self.assertEqual(len(main._drop_phantom_segments(segments, 100)), 3)
+
+    def test_a_single_line_is_never_dropped(self):
+        self.assertEqual(len(main._drop_phantom_segments([{"start": 0.0, "text": "Thank you."}], 1.0)), 1)
+
     def test_ordinary_last_line_is_kept(self):
         segments = [{"start": 29.9, "text": "come home"}]
         self.assertEqual(len(main._drop_phantom_segments(segments, 30.8)), 1)

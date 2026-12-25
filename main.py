@@ -1,4 +1,13 @@
 import os
+import sys
+
+# A Windows console may use an encoding (GBK, for example) that cannot show
+# every song name. Printing must never be what makes a transcription fail.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors="replace")
+    except Exception:
+        pass
 import re
 import glob
 import shutil
@@ -328,25 +337,45 @@ _PHANTOM_PHRASES = {
 }
 
 
-def _drop_phantom_segments(segments: list, duration: Optional[float] = None) -> list:
-    """Remove a stock phrase the model made up where there is no singing.
+# Credits and captions the model copies from video subtitles it was trained on.
+# They are never lyrics, so one at the very start or end of a song is dropped.
+_PHANTOM_CREDIT = re.compile(
+    r"^\s*(?:作?[词詞]曲?|作曲|[编編]曲|[填作][词詞]|演唱|[监監]制|制作人|製作人)\s*[:：\s]"
+    r"|字幕|独播|獨播|[剧劇][场場]|[订訂][阅閱]|点赞|點贊|打赏|明镜"
+    r"|자막|구독|시청해\s*주셔서"
+    r"|ご視聴|チャンネル登録"
+    r"|\bsub(?:title|bed)s?\b.*\bby\b|\bcaptions?\s+by\b|\btranscri(?:bed|ption)\s+by\b"
+    r"|amara\.org|television series|\bsubscribe\b|www\.|\.com\b",
+    re.I,
+)
 
-    A line goes only if it is one of the known phrases AND either the model
-    itself marked the stretch as probably not speech, or it is the very last
-    line and starts in the final second of the audio. Sung words are kept.
+
+def _drop_phantom_segments(segments: list, duration: Optional[float] = None) -> list:
+    """Remove lines the model made up where there is no singing.
+
+    Two kinds go. A stock phrase ("Thank you.") goes if the model itself
+    marked the stretch as probably not speech, or it is the very last line
+    and starts in the final second of the audio. A credit or subtitle caption
+    ("Lyrics: ...", "Subtitles by ...") goes if it is the first or last line,
+    or the model marked it as probably not speech. Sung words are kept.
     """
     kept = []
+    last = len(segments) - 1
     for index, segment in enumerate(segments):
         text = str(segment.get("text") or "")
+        start = float(segment.get("start") or 0)
+        probability = segment.get("no_speech_prob")
+        not_speech = isinstance(probability, (int, float)) and probability >= 0.5
         plain = re.sub(r"[\W_]+", " ", text.lower()).strip()
+        drop = False
         if plain in _PHANTOM_PHRASES:
-            probability = segment.get("no_speech_prob")
-            start = float(segment.get("start") or 0)
-            at_the_end = (index == len(segments) - 1 and duration is not None
-                          and start >= float(duration) - 1.5)
-            if (isinstance(probability, (int, float)) and probability >= 0.5) or at_the_end:
-                print(f"Dropped a phantom line at {start:.2f}s: {text!r}")
-                continue
+            at_the_end = index == last and duration is not None and start >= float(duration) - 1.5
+            drop = not_speech or at_the_end
+        if not drop and _PHANTOM_CREDIT.search(text):
+            drop = not_speech or index in (0, last)
+        if drop and len(segments) > 1:
+            print(f"Dropped a phantom line at {start:.2f}s: {text!r}")
+            continue
         kept.append(segment)
     return kept
 

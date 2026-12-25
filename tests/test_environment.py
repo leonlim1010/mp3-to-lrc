@@ -95,3 +95,13 @@ class PageCaching(unittest.TestCase):
         response = TestClient(main.app).get("/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers.get("cache-control"), "no-cache")
+
+
+class ConsoleEncoding(unittest.TestCase):
+    def test_printing_a_song_name_the_console_cannot_show_does_not_crash(self):
+        import os, subprocess, sys
+        root = os.path.dirname(os.path.abspath(main.__file__))
+        result = subprocess.run(
+            [sys.executable, "-c", "import main; print('Transcribing: \ud55c\uae00 \ub178\ub798.mp3')"],
+            cwd=root, env={**os.environ, "PYTHONIOENCODING": "gbk"}, capture_output=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr[-300:])
